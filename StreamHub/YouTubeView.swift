@@ -331,7 +331,17 @@ private struct YouTubeFeedList: View {
 
     private var groups: [DayGroup] {
         var result: [DayGroup] = []
-        for video in shown {
+        // Subscriptions: newest first (YouTube's list isn't always in date order); History keeps
+        // YouTube's own days and order
+        let ordered = kind == .subscriptions
+            ? shown.enumerated()
+                .sorted { a, b in
+                    let (x, y) = (YouTubeDays.age(a.element.published), YouTubeDays.age(b.element.published))
+                    return x != y ? x < y : a.offset < b.offset
+                }
+                .map(\.element)
+            : shown
+        for video in ordered {
             let label = kind == .history
                 ? ((video.day?.isEmpty == false) ? video.day! : "Earlier")
                 : video.live ? "Live now" : YouTubeDays.label(video.published)
@@ -635,6 +645,22 @@ private struct YouTubeAvatar: View {
 
 /// "3 hours ago" → Today, Yesterday, a weekday, Last week… (the same as StreamHub desktop).
 enum YouTubeDays {
+    /// How old a video is, in seconds, from YouTube's "3 hours ago" text: upcoming first (-1),
+    /// ones without an age last.
+    static func age(_ published: String) -> Int {
+        let text = published.lowercased()
+        if text.contains("scheduled") || text.contains("premieres") || text.contains("upcoming") { return -1 }
+        guard let regex = try? NSRegularExpression(pattern: #"(\d+)\s*(second|minute|hour|day|week|month|year)"#),
+              let m = regex.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)),
+              let nRange = Range(m.range(at: 1), in: text), let unitRange = Range(m.range(at: 2), in: text) else {
+            return Int.max
+        }
+        let n = Int(text[nRange]) ?? 0
+        let seconds: [String: Int] = ["second": 1, "minute": 60, "hour": 3600, "day": 86400,
+                                      "week": 604800, "month": 2629800, "year": 31557600]
+        return n * (seconds[String(text[unitRange])] ?? 1)
+    }
+
     static func label(_ published: String, now: Date = Date()) -> String {
         let text = published.lowercased()
         if text.contains("scheduled") || text.contains("premieres") || text.contains("upcoming") { return "Upcoming" }
