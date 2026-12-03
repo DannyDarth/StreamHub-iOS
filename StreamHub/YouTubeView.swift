@@ -174,7 +174,12 @@ struct YouTubeView: View {
         }
         .padding(.top, 6)
         .padding(.bottom, 2)
-        .background(Color.black.overlay(alignment: .top) { Divider().opacity(0.5) })
+        // black down to the bottom edge of the screen (behind the home indicator), as in YouTube's app
+        .background(alignment: .top) {
+            Color.black
+                .overlay(alignment: .top) { Divider().opacity(0.5) }
+                .ignoresSafeArea(edges: .bottom)
+        }
     }
 
     private func pick(_ item: FeedSection) {
@@ -246,7 +251,13 @@ private struct YouTubeFeedList: View {
     @State private var loading = false
     @State private var error: String?
     @State private var loaded = false
+    /// Showing the saved list: the fresh one replaces it.
+    @State private var showingCached = false
     @ObservedObject private var filters = YouTubeFilter.shared
+
+    private var cacheName: String? {
+        kind == .home ? "home" : kind == .subscriptions ? "subscriptions" : nil
+    }
 
     var body: some View {
         ScrollView {
@@ -276,7 +287,17 @@ private struct YouTubeFeedList: View {
             }
             .padding(.vertical, 8)
         }
-        .onAppear { reportChannels() }
+        .onAppear {
+            // the last list at once (Home and Subscriptions), while the fresh one loads
+            if videos.isEmpty, let name = cacheName {
+                let cached = YouTubeFeedCache.load(name)
+                if !cached.isEmpty {
+                    videos = cached
+                    showingCached = true
+                }
+            }
+            reportChannels()
+        }
         .onChange(of: videos.count) { _ in reportChannels() }
         .refreshable {
             videos = []
@@ -384,12 +405,27 @@ private struct YouTubeFeedList: View {
             case .history: page = try await YouTubeAPI.shared.history(next: more ? next : nil)
             case .later: page = try await YouTubeAPI.shared.watchLater(next: more ? next : nil)
             }
+            if showingCached && !more {
+                // the fresh list replaces the saved one
+                videos = []
+                showingCached = false
+            }
             let seen = Set(videos.map(\.id))
             var fresh = page.videos.filter { !seen.contains($0.id) }
-            if filtered { fresh = await YouTubeFilter.shared.clean(fresh) }
+            if filtered { fresh = YouTubeFilter.shared.quick(fresh) }
             videos += fresh
             next = page.next
             loaded = true
+            if !more, let name = cacheName { YouTubeFeedCache.save(name, videos) }
+            // AI labels: the videos show now; ones YouTube labels as made with AI go a moment later
+            // (labels already known take effect at once)
+            if filtered {
+                let ids = fresh.map(\.id)
+                Task {
+                    let ai = await YouTubeFilter.shared.aiLabelled(ids)
+                    if !ai.isEmpty { videos.removeAll { ai.contains($0.id) } }
+                }
+            }
             // a whole page hidden by the filters: get the next one
             if filtered && fresh.isEmpty && !page.videos.isEmpty && next != nil && videos.count < 8 {
                 loading = false

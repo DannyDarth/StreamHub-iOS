@@ -126,6 +126,11 @@ final class YouTubeAPI: NSObject, WKNavigationDelegate {
         ready = true
     }
 
+    /// Get the connection to YouTube ready (at launch), so the first list loads without waiting.
+    func warmUp() async {
+        _ = await page()
+    }
+
     func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
         retry(webView)
     }
