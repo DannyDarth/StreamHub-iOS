@@ -34,8 +34,12 @@ struct StreamHubApp: App {
             }
             .preferredColorScheme(.dark)
             .task {
+                // thumbnails stay on the phone instead of downloading again
+                URLCache.shared = URLCache(memoryCapacity: 64 * 1024 * 1024, diskCapacity: 300 * 1024 * 1024)
                 await SignInVault.restore()
                 signInsRestored = true
+                // YouTube's connection and the Home list get ready while you look around
+                if Service.youtube.isOn { Task { await YouTubeFeedCache.prefetch() } }
             }
         }
         .onChange(of: scenePhase) { phase in

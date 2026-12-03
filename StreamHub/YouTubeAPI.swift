@@ -71,6 +71,10 @@ struct YTComments: Codable {
 struct YTAccount: Codable {
     let name: String
     let avatar: String?
+    /// @handle, when YouTube gives it.
+    var handle: String?
+    /// Your channel's id (UC…), for View channel.
+    var channelId: String?
 }
 
 private struct Envelope<Items: Decodable>: Decodable {
@@ -124,6 +128,11 @@ final class YouTubeAPI: NSObject, WKNavigationDelegate {
 
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
         ready = true
+    }
+
+    /// Get the connection to YouTube ready (at launch), so the first list loads without waiting.
+    func warmUp() async {
+        _ = await page()
     }
 
     func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
@@ -206,6 +215,11 @@ final class YouTubeAPI: NSObject, WKNavigationDelegate {
     }
 
     /// Your Watch later list, a page at a time.
+    /// Your Liked videos (the LL playlist), a page at a time.
+    func likedVideos(next: String? = nil) async throws -> YTFeed {
+        try await run(Self.likedBody, ["token": next.map { $0 as Any } ?? NSNull()], as: YTFeed.self)
+    }
+
     func watchLater(next: String? = nil) async throws -> YTFeed {
         try await run(Self.watchLaterBody, ["token": next.map { $0 as Any } ?? NSNull()], as: YTFeed.self)
     }
@@ -427,19 +441,22 @@ final class YouTubeAPI: NSObject, WKNavigationDelegate {
     private static let accountBody = #"""
     const r = await api("account/account_menu", {}, true);
     if (r.status !== 200) return { status: r.status };
-    let name = "", photo = null;
+    let name = "", photo = null, handle = null;
     const walk = (n) => {
       if (!n || typeof n !== "object") return;
       if (n.activeAccountHeaderRenderer) {
         name = text(n.activeAccountHeaderRenderer.accountName);
         photo = firstThumb(n.activeAccountHeaderRenderer.accountPhoto);
+        handle = text(n.activeAccountHeaderRenderer.channelHandle) || null;
         return;
       }
       for (const k in n) walk(n[k]);
     };
     walk(r.data);
     if (!name) return { status: 401 };
-    return { status: 200, items: { name, avatar: photo } };
+    // "Your channel" in the account menu links to the channel by its id (UC…)
+    const ids = JSON.stringify(r.data).match(/"browseId":"(UC[A-Za-z0-9_-]{22})"/);
+    return { status: 200, items: { name, avatar: photo, handle, channelId: ids ? ids[1] : null } };
     """#
 
     private static let feedBody = #"""
@@ -517,6 +534,14 @@ final class YouTubeAPI: NSObject, WKNavigationDelegate {
 
     private static let watchLaterBody = #"""
     const r = await api("browse", token ? { continuation: token } : { browseId: "VLWL" }, true);
+    if (r.status !== 200) return { status: r.status };
+    const { videos } = collect(r.data);
+    if (!token && !videos.length && /signInEndpoint|Sign in/.test(JSON.stringify(r.data).slice(0, 20000))) return { status: 401 };
+    return { status: 200, items: { videos, next: nextPage(r.data) } };
+    """#
+
+    private static let likedBody = #"""
+    const r = await api("browse", token ? { continuation: token } : { browseId: "VLLL" }, true);
     if (r.status !== 200) return { status: r.status };
     const { videos } = collect(r.data);
     if (!token && !videos.length && /signInEndpoint|Sign in/.test(JSON.stringify(r.data).slice(0, 20000))) return { status: 401 };
