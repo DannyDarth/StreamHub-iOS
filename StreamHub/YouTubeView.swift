@@ -10,6 +10,7 @@ struct YouTubeView: View {
         case subscriptions = "Subscriptions"
         case history = "History"
         case later = "Watch later"
+        case you = "You"
         var id: String { rawValue }
         /// Short enough for four tabs on an iPhone.
         var label: String { self == .subscriptions ? "Subs" : rawValue }
@@ -74,7 +75,7 @@ struct YouTubeView: View {
             } else {
                 // chips for the tab: You has History and Watch later; Home and Subscriptions have
                 // Filter by channel
-                if section != .shorts {
+                if section == .home || section == .subscriptions {
                     ScrollView(.horizontal, showsIndicators: false) {
                         HStack(spacing: 8) {
                             if section == .history || section == .later {
@@ -112,6 +113,11 @@ struct YouTubeView: View {
                         .id("filter-\(channel.id)")
                 } else {
                 switch section {
+                case .you:
+                    YouTubeYouView(signedIn: signedIn, account: account,
+                                   signIn: { showSignIn = true },
+                                   signOut: { Task { await signOut() } })
+                        .id("you-\(reloadToken)")
                 case .shorts:
                     YouTubeShortsView().id("shorts-\(reloadToken)")
                 case .home:
@@ -170,7 +176,20 @@ struct YouTubeView: View {
             tab("Home", icon: "house", selectedIcon: "house.fill", on: section == .home) { pick(.home) }
             tab("Shorts", icon: "play.rectangle.on.rectangle", selectedIcon: "play.rectangle.on.rectangle.fill", on: section == .shorts) { pick(.shorts) }
             tab("Subscriptions", icon: "rectangle.stack", selectedIcon: "rectangle.stack.fill", on: section == .subscriptions) { pick(.subscriptions) }
-            tab("You", icon: "person.crop.circle", selectedIcon: "person.crop.circle.fill", on: section == .history || section == .later) { pick(.history) }
+            Button { pick(.you) } label: {
+                VStack(spacing: 3) {
+                    if let avatar = account?.avatar {
+                        YouTubeAvatar(url: avatar, size: 24)
+                            .overlay(Circle().stroke(Color.white, lineWidth: section == .you ? 1.5 : 0))
+                    } else {
+                        Image(systemName: section == .you ? "person.crop.circle.fill" : "person.crop.circle").font(.system(size: 20))
+                    }
+                    Text("You").font(.system(size: 10, weight: section == .you ? .semibold : .regular))
+                }
+                .frame(maxWidth: .infinity)
+                .foregroundStyle(section == .you ? Color.white : Color(white: 0.7))
+            }
+            .buttonStyle(.plain)
         }
         .padding(.top, 6)
         .padding(.bottom, 2)
@@ -236,10 +255,153 @@ struct YouTubeView: View {
     }
 }
 
+/// The You page, as in YouTube's app: your picture and name, your History as a row, and your
+/// Library (Watch later, Liked videos).
+private struct YouTubeYouView: View {
+    let signedIn: Bool
+    let account: YTAccount?
+    let signIn: () -> Void
+    let signOut: () -> Void
+    @State private var history: [YTVideo] = []
+    @State private var historyLoaded = false
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 22) {
+                if signedIn {
+                    HStack(spacing: 16) {
+                        YouTubeAvatar(url: account?.avatar, size: 72)
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text(account?.name ?? "Your account").font(.title2.weight(.bold)).lineLimit(1)
+                            if let handle = account?.handle, !handle.isEmpty {
+                                Text(handle.hasPrefix("@") ? handle : "@\(handle)")
+                                    .font(.subheadline).foregroundStyle(.secondary)
+                            }
+                        }
+                    }
+                    .padding(.horizontal, 16)
+                    Button(role: .destructive, action: signOut) {
+                        Text("Sign out of YouTube").font(.subheadline.weight(.semibold))
+                            .frame(maxWidth: .infinity).padding(.vertical, 10)
+                            .background(Color(white: 0.15), in: Capsule())
+                    }
+                    .buttonStyle(.plain)
+                    .padding(.horizontal, 16)
+
+                    Divider()
+
+                    NavigationLink {
+                        list(.history, title: "History")
+                    } label: {
+                        HStack(spacing: 6) {
+                            Text("History").font(.title3.weight(.bold))
+                            Image(systemName: "chevron.right").font(.subheadline.weight(.semibold))
+                        }
+                    }
+                    .buttonStyle(.plain)
+                    .padding(.horizontal, 16)
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(alignment: .top, spacing: 12) {
+                            ForEach(history) { video in historyCard(video) }
+                            if historyLoaded && history.isEmpty {
+                                Text("Nothing watched yet.").foregroundStyle(.secondary)
+                            } else if !historyLoaded {
+                                ProgressView().frame(width: 160, height: 90)
+                            }
+                        }
+                        .padding(.horizontal, 16)
+                    }
+
+                    Text("Library").font(.title3.weight(.bold)).padding(.horizontal, 16)
+                    libraryRow("Watch later", icon: "clock", kind: .later)
+                    libraryRow("Liked videos", icon: "hand.thumbsup", kind: .liked)
+                } else {
+                    VStack(spacing: 14) {
+                        Image(systemName: "person.crop.circle").font(.system(size: 64)).foregroundStyle(.secondary)
+                        Text("Sign in to see your history, Watch later and liked videos.")
+                            .multilineTextAlignment(.center).foregroundStyle(.secondary)
+                        Button("Sign in to YouTube", action: signIn)
+                            .buttonStyle(.borderedProminent).tint(.white).foregroundStyle(.black)
+                    }
+                    .frame(maxWidth: .infinity)
+                    .padding(.top, 40)
+                }
+            }
+            .padding(.vertical, 12)
+        }
+        .task {
+            guard signedIn, !historyLoaded else { return }
+            history = Array(((try? await YouTubeAPI.shared.history())?.videos ?? []).prefix(12))
+            historyLoaded = true
+        }
+    }
+
+    private func list(_ kind: YouTubeFeedList.Kind, title: String) -> some View {
+        YouTubeFeedList(kind: kind, play: { YouTubePlayerHost.shared.play($0) }, channels: .constant([]))
+            .navigationTitle(title)
+            .navigationBarTitleDisplayMode(.inline)
+    }
+
+    private func historyCard(_ video: YTVideo) -> some View {
+        Button {
+            // opens in the big player
+            YouTubePlayerHost.shared.play(video)
+            YouTubePlayerHost.shared.expanded = true
+        } label: {
+            VStack(alignment: .leading, spacing: 6) {
+                Color.black
+                    .frame(width: 160, height: 90)
+                    .overlay {
+                        AsyncImage(url: video.thumbnail) { image in
+                            image.resizable().aspectRatio(contentMode: .fill)
+                        } placeholder: { Color(white: 0.12) }
+                    }
+                    .overlay(alignment: .bottomTrailing) {
+                        if !video.duration.isEmpty {
+                            Text(video.duration).font(.caption2.weight(.semibold))
+                                .padding(.horizontal, 4).padding(.vertical, 1)
+                                .background(Color.black.opacity(0.8), in: RoundedRectangle(cornerRadius: 4))
+                                .padding(5)
+                        }
+                    }
+                    .clipShape(RoundedRectangle(cornerRadius: 10))
+                Text(video.title).font(.footnote.weight(.semibold)).lineLimit(2)
+                    .multilineTextAlignment(.leading)
+                Text(video.channel).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+            }
+            .frame(width: 160, alignment: .leading)
+            .foregroundStyle(.white)
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func libraryRow(_ title: String, icon: String, kind: YouTubeFeedList.Kind) -> some View {
+        NavigationLink {
+            list(kind, title: title)
+        } label: {
+            HStack(spacing: 16) {
+                RoundedRectangle(cornerRadius: 10)
+                    .fill(Color(white: 0.15))
+                    .frame(width: 120, height: 68)
+                    .overlay(Image(systemName: icon).font(.title2))
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(title).font(.headline)
+                    Text("Private").font(.subheadline).foregroundStyle(.secondary)
+                }
+                Spacer()
+                Image(systemName: "chevron.right").foregroundStyle(.secondary)
+            }
+            .padding(.horizontal, 16)
+            .foregroundStyle(.white)
+        }
+        .buttonStyle(.plain)
+    }
+}
+
 /// Home, Subscriptions or History, loading more as you scroll. Subscriptions and History are
 /// grouped by day.
 private struct YouTubeFeedList: View {
-    enum Kind { case home, subscriptions, history, later }
+    enum Kind { case home, subscriptions, history, later, liked }
     let kind: Kind
     let play: (YTVideo) -> Void
     /// Only this channel's videos (Filter by channel); the list's channels go back up for the menu.
@@ -404,6 +566,7 @@ private struct YouTubeFeedList: View {
             case .subscriptions: page = try await YouTubeAPI.shared.subscriptions(next: more ? next : nil)
             case .history: page = try await YouTubeAPI.shared.history(next: more ? next : nil)
             case .later: page = try await YouTubeAPI.shared.watchLater(next: more ? next : nil)
+            case .liked: page = try await YouTubeAPI.shared.likedVideos(next: more ? next : nil)
             }
             if showingCached && !more {
                 // the fresh list replaces the saved one
@@ -438,6 +601,7 @@ private struct YouTubeFeedList: View {
                 case .subscriptions: error = "No new videos."
                 case .history: error = "Your watch history is empty (or turned off in your YouTube account)."
                 case .later: error = "Nothing in Watch later. Save videos with ⋯ → Save to Watch later."
+                case .liked: error = "No liked videos yet."
                 }
             }
         } catch {
