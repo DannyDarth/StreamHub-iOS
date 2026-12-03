@@ -273,10 +273,24 @@ private struct YouTubeYouView: View {
                         YouTubeAvatar(url: account?.avatar, size: 72)
                         VStack(alignment: .leading, spacing: 4) {
                             Text(account?.name ?? "Your account").font(.title2.weight(.bold)).lineLimit(1)
-                            if let handle = account?.handle, !handle.isEmpty {
-                                Text(handle.hasPrefix("@") ? handle : "@\(handle)")
-                                    .font(.subheadline).foregroundStyle(.secondary)
+                            HStack(spacing: 4) {
+                                if let handle = account?.handle, !handle.isEmpty {
+                                    Text(handle.hasPrefix("@") ? handle : "@\(handle)")
+                                        .foregroundStyle(.secondary)
+                                    if account?.channelId != nil { Text("·").foregroundStyle(.secondary) }
+                                }
+                                // your own channel, as in YouTube's app
+                                if let channelId = account?.channelId {
+                                    NavigationLink {
+                                        YouTubeChannelView(id: channelId, play: { YouTubePlayerHost.shared.play($0) })
+                                    } label: {
+                                        Text("View channel ›").fontWeight(.semibold).foregroundStyle(.white)
+                                    }
+                                    .buttonStyle(.plain)
+                                }
                             }
+                            .font(.subheadline)
+                            .lineLimit(1)
                         }
                     }
                     .padding(.horizontal, 16)

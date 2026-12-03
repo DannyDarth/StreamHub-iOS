@@ -73,6 +73,8 @@ struct YTAccount: Codable {
     let avatar: String?
     /// @handle, when YouTube gives it.
     var handle: String?
+    /// Your channel's id (UC…), for View channel.
+    var channelId: String?
 }
 
 private struct Envelope<Items: Decodable>: Decodable {
@@ -452,7 +454,9 @@ final class YouTubeAPI: NSObject, WKNavigationDelegate {
     };
     walk(r.data);
     if (!name) return { status: 401 };
-    return { status: 200, items: { name, avatar: photo, handle } };
+    // "Your channel" in the account menu links to the channel by its id (UC…)
+    const ids = JSON.stringify(r.data).match(/"browseId":"(UC[A-Za-z0-9_-]{22})"/);
+    return { status: 200, items: { name, avatar: photo, handle, channelId: ids ? ids[1] : null } };
     """#
 
     private static let feedBody = #"""
