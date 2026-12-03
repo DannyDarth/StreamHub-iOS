@@ -47,6 +47,7 @@ struct YouTubeShortsView: View {
     @State private var title = ""
     @State private var paused = false
     @State private var notice: String?
+    @State private var channelName = ""
 
     var body: some View {
         GeometryReader { geo in
@@ -125,6 +126,12 @@ struct YouTubeShortsView: View {
         .onDisappear { pool.stopAll() }
         .onReceive(titlePublisher) { value in
             title = (value ?? "").replacingOccurrences(of: " - YouTube", with: "")
+            // the channel, once the page knows it
+            guard let player = current else { return }
+            Task {
+                let name = await player.channelInfo()?.name ?? ""
+                if current === player { channelName = name }
+            }
         }
     }
 
@@ -159,19 +166,22 @@ struct YouTubeShortsView: View {
         VStack {
             Spacer()
             HStack(alignment: .bottom, spacing: 12) {
-                VStack(alignment: .leading, spacing: 4) {
+                // channel and title at the bottom left, as in YouTube's app
+                VStack(alignment: .leading, spacing: 6) {
+                    if !channelName.isEmpty {
+                        Text("@\(channelName)").font(.subheadline.weight(.semibold)).lineLimit(1)
+                    }
                     if !title.isEmpty && title != "YouTube" {
-                        Text(title)
-                            .font(.subheadline.weight(.semibold))
-                            .lineLimit(2)
+                        Text(title).font(.subheadline).lineLimit(2)
                     }
                     Label("No ads · SponsorBlock", systemImage: "checkmark.shield")
                         .font(.caption2).foregroundStyle(.green)
                 }
                 .shadow(radius: 3)
                 Spacer()
-                VStack(spacing: 18) {
-                    Button {
+                // the column of actions on the right, each with its label under it
+                VStack(spacing: 16) {
+                    action(sound ? "Sound" : "Muted", icon: sound ? "speaker.wave.2.fill" : "speaker.slash.fill") {
                         sound.toggle()
                         guard let player = current else { return }
                         if sound {
@@ -185,28 +195,36 @@ struct YouTubeShortsView: View {
                         } else {
                             player.shortsState(active: true, sound: false)
                         }
-                    } label: {
-                        Image(systemName: sound ? "speaker.wave.2.fill" : "speaker.slash.fill")
-                            .frame(width: 44, height: 44)
                     }
-                    .accessibilityLabel(sound ? "Turn the sound off" : "Turn the sound on")
-                    Button { hideChannel() } label: {
-                        Image(systemName: "eye.slash").frame(width: 44, height: 44)
-                    }
-                    .accessibilityLabel("Hide this channel")
                     if shorts.indices.contains(index), let url = URL(string: "https://www.youtube.com/shorts/\(shorts[index].id)") {
-                        ShareLink(item: url) {
-                            Image(systemName: "square.and.arrow.up").frame(width: 44, height: 44)
-                        }
-                        .accessibilityLabel("Share")
+                        ShareLink(item: url) { actionLabel("Share", icon: "arrowshape.turn.up.right.fill") }
+                            .accessibilityLabel("Share")
                     }
+                    action("Hide", icon: "eye.slash.fill") { hideChannel() }
+                        .accessibilityLabel("Hide this channel")
                 }
-                .font(.title2)
                 .shadow(radius: 3)
             }
             .foregroundStyle(.white)
-            .padding(12)
+            .padding(.horizontal, 12)
+            .padding(.bottom, 16)
         }
+    }
+
+    private func action(_ label: String, icon: String, run: @escaping () -> Void) -> some View {
+        Button(action: run) { actionLabel(label, icon: icon) }
+            .buttonStyle(.plain)
+    }
+
+    private func actionLabel(_ label: String, icon: String) -> some View {
+        VStack(spacing: 4) {
+            Image(systemName: icon)
+                .font(.title3)
+                .frame(width: 46, height: 46)
+                .background(Color.black.opacity(0.35), in: Circle())
+            Text(label).font(.caption2.weight(.semibold))
+        }
+        .foregroundStyle(.white)
     }
 
     private func flash(_ text: String) {
@@ -255,6 +273,7 @@ struct YouTubeShortsView: View {
     private func show() {
         guard shorts.indices.contains(index) else { return }
         title = ""
+        channelName = ""
         paused = false
         let keep = Array(shorts[max(0, index - 1)...min(shorts.count - 1, index + 2)])
         pool.update(keep: keep, active: shorts[index].id, sound: sound)
