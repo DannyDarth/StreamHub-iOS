@@ -72,37 +72,25 @@ struct YouTubeView: View {
                 YouTubeSearchResults(query: query, play: { YouTubePlayerHost.shared.play($0) })
                     .id(query)
             } else {
-                // Home, Shorts, Subscriptions, History, Watch later and Filter by channel, as chips
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 8) {
-                        ForEach(signedIn ? FeedSection.allCases : [.home, .shorts, .subscriptions, .history]) { item in
-                            chip(item.rawValue, selected: channelFilter == nil && section == item) {
-                                section = item
-                                if item != .later { lastMain = item }
-                                channelFilter = nil
-                            }
-                        }
-                        if !subscribed.isEmpty {
-                            Menu {
-                                Button {
-                                    channelFilter = nil
-                                } label: {
-                                    Label("All channels", systemImage: channelFilter == nil ? "checkmark" : "")
+                // chips for the tab: You has History and Watch later; Home and Subscriptions have
+                // Filter by channel
+                if section != .shorts {
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 8) {
+                            if section == .history || section == .later {
+                                chip("History", selected: section == .history) { section = .history }
+                                if signedIn {
+                                    chip("Watch later", selected: section == .later) { section = .later }
                                 }
+                            } else {
+                                chip("All", selected: channelFilter == nil) { channelFilter = nil }
                                 ForEach(subscribed) { channel in
-                                    Button {
-                                        channelFilter = channel
-                                    } label: {
-                                        Label(channel.name, systemImage: channelFilter?.id == channel.id ? "checkmark" : "")
-                                    }
+                                    chip(channel.name, selected: channelFilter?.id == channel.id) { channelFilter = channel }
                                 }
-                            } label: {
-                                chipLabel(channelFilter?.name ?? "Filter by channel", selected: channelFilter != nil,
-                                          icon: "line.3.horizontal.decrease")
                             }
                         }
+                        .padding(.horizontal, 12)
                     }
-                    .padding(.horizontal, 12)
                 }
 
                 if !signedIn {
@@ -159,6 +147,7 @@ struct YouTubeView: View {
                 }
             }
         }
+        .safeAreaInset(edge: .bottom, spacing: 0) { bottomBar }
         .task {
             await refreshAccount()
             if signedIn { subscribed = (try? await YouTubeAPI.shared.subscribedChannels()) ?? [] }
@@ -173,6 +162,38 @@ struct YouTubeView: View {
                 }
             }
         }
+    }
+
+    /// YouTube's bottom bar: Home, Shorts, Subscriptions, You (History and Watch later).
+    private var bottomBar: some View {
+        HStack {
+            tab("Home", icon: "house", selectedIcon: "house.fill", on: section == .home) { pick(.home) }
+            tab("Shorts", icon: "play.rectangle.on.rectangle", selectedIcon: "play.rectangle.on.rectangle.fill", on: section == .shorts) { pick(.shorts) }
+            tab("Subscriptions", icon: "rectangle.stack", selectedIcon: "rectangle.stack.fill", on: section == .subscriptions) { pick(.subscriptions) }
+            tab("You", icon: "person.crop.circle", selectedIcon: "person.crop.circle.fill", on: section == .history || section == .later) { pick(.history) }
+        }
+        .padding(.top, 6)
+        .padding(.bottom, 2)
+        .background(Color.black.overlay(alignment: .top) { Divider().opacity(0.5) })
+    }
+
+    private func pick(_ item: FeedSection) {
+        searching = false
+        channelFilter = nil
+        section = item
+    }
+
+    private func tab(_ label: String, icon: String, selectedIcon: String, on: Bool, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            VStack(spacing: 3) {
+                Image(systemName: on ? selectedIcon : icon).font(.system(size: 20))
+                Text(label).font(.system(size: 10, weight: on ? .semibold : .regular))
+            }
+            .frame(maxWidth: .infinity)
+            .foregroundStyle(on ? Color.white : Color(white: 0.7))
+        }
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(on ? .isSelected : [])
     }
 
     /// A YouTube-style chip: white when selected, dark grey otherwise.
@@ -512,25 +533,29 @@ private struct YouTubeVideoRow: View {
     private var card: some View {
         VStack(alignment: .leading, spacing: 8) {
             Button { play(video) } label: {
-                ZStack(alignment: .bottomTrailing) {
-                    AsyncImage(url: video.thumbnail) { image in
-                        image.resizable().aspectRatio(contentMode: .fill)
-                    } placeholder: {
-                        Color(uiColor: .secondarySystemBackground)
-                    }
-                    // full width, edge to edge, as in YouTube's app
-                    .frame(maxWidth: .infinity)
+                // full width, edge to edge, 16:9, as in YouTube's app; the length on the picture
+                Color.black
                     .aspectRatio(16 / 9, contentMode: .fit)
-                    .clipped()
-                    if video.live {
-                        Label("LIVE", systemImage: "dot.radiowaves.left.and.right")
-                            .font(.caption2.weight(.bold)).padding(.horizontal, 5).padding(.vertical, 2)
-                            .background(Color.red, in: RoundedRectangle(cornerRadius: 4)).padding(8)
-                    } else if !video.duration.isEmpty {
-                        Text(video.duration).font(.caption2.weight(.semibold)).padding(.horizontal, 5).padding(.vertical, 2)
-                            .background(Color.black.opacity(0.8), in: RoundedRectangle(cornerRadius: 4)).padding(8)
+                    .frame(maxWidth: .infinity)
+                    .overlay {
+                        AsyncImage(url: video.thumbnail) { image in
+                            image.resizable().aspectRatio(contentMode: .fill)
+                        } placeholder: {
+                            Color(white: 0.12)
+                        }
                     }
-                }
+                    .clipped()
+                    .overlay(alignment: .bottomTrailing) {
+                        if video.live {
+                            Label("LIVE", systemImage: "dot.radiowaves.left.and.right")
+                                .font(.caption2.weight(.bold)).padding(.horizontal, 5).padding(.vertical, 2)
+                                .background(Color.red, in: RoundedRectangle(cornerRadius: 4)).padding(8)
+                        } else if !video.duration.isEmpty {
+                            Text(video.duration).font(.caption2.weight(.semibold)).padding(.horizontal, 5).padding(.vertical, 2)
+                                .background(Color.black.opacity(0.8), in: RoundedRectangle(cornerRadius: 4)).padding(8)
+                        }
+                    }
+                    .foregroundStyle(.white)
             }
             .buttonStyle(.plain)
             details.padding(.horizontal, 12)
@@ -602,9 +627,10 @@ private struct YouTubeVideoRow: View {
                         Image(systemName: "ellipsis")
                             .rotationEffect(.degrees(90))
                             .font(.subheadline.weight(.semibold))
-                            .foregroundStyle(.primary)
+                            .foregroundStyle(.white)
                             .frame(width: 28, height: 32)
                     }
+                    .tint(.white)
                     .accessibilityLabel("More")
                 }
             }
