@@ -458,7 +458,7 @@ private struct YouTubeFeedList: View {
                         .frame(maxWidth: .infinity)
                         .padding()
                         .id(videos.count)
-                        .onAppear { Task { await load(more: loaded) } }
+                        .onAppear { Task { await load(more: loaded && !showingCached) } }
                 }
             }
             .padding(.vertical, 8)
@@ -470,6 +470,8 @@ private struct YouTubeFeedList: View {
                 if !cached.isEmpty {
                     videos = cached
                     showingCached = true
+                    // the fresh list now, not when you reach the bottom (that kept the saved one up)
+                    Task { await load(more: false) }
                 }
             }
             reportChannels()
@@ -582,8 +584,8 @@ private struct YouTubeFeedList: View {
             case .later: page = try await YouTubeAPI.shared.watchLater(next: more ? next : nil)
             case .liked: page = try await YouTubeAPI.shared.likedVideos(next: more ? next : nil)
             }
-            if showingCached && !more {
-                // the fresh list replaces the saved one
+            if !more {
+                // the fresh list replaces the saved one (and a pull to refresh)
                 videos = []
                 showingCached = false
             }
