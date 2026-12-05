@@ -20,6 +20,9 @@ targets:
       # "Open in StreamHub" in the share sheet
       - target: StreamHubShare
         embed: true
+      # Safari: YouTube links that open Safari from other apps go to StreamHub
+      - target: StreamHubSafari
+        embed: true
     info:
       path: StreamHub/Info.plist
       properties:
@@ -57,6 +60,30 @@ targets:
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.streamhub.ios.share
+        GENERATE_INFOPLIST_FILE: YES
+        INFOPLIST_KEY_CFBundleDisplayName: StreamHub
+        TARGETED_DEVICE_FAMILY: "1"
+        CODE_SIGNING_ALLOWED: NO
+        SKIP_INSTALL: YES
+  StreamHubSafari:
+    type: app-extension
+    platform: iOS
+    deploymentTarget: "16.0"
+    sources:
+      - path: StreamHubSafari/SafariWebExtensionHandler.swift
+      - path: StreamHubSafari/Resources
+        type: folder
+        buildPhase: resources
+    info:
+      path: StreamHubSafari/Info.plist
+      properties:
+        CFBundleDisplayName: StreamHub
+        NSExtension:
+          NSExtensionPointIdentifier: com.apple.Safari.web-extension
+          NSExtensionPrincipalClass: $(PRODUCT_MODULE_NAME).SafariWebExtensionHandler
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.streamhub.ios.safari
         GENERATE_INFOPLIST_FILE: YES
         INFOPLIST_KEY_CFBundleDisplayName: StreamHub
         TARGETED_DEVICE_FAMILY: "1"
