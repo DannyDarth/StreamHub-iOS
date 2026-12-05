@@ -71,7 +71,16 @@ targets:
     deploymentTarget: "16.0"
     sources:
       - path: StreamHubSafari/SafariWebExtensionHandler.swift
-      - path: StreamHubSafari/Resources
+      # the web extension's files sit at the extension's top level, as Safari expects (a folder
+      # named Resources there breaks the bundle)
+      - path: StreamHubSafari/Resources/manifest.json
+        buildPhase: resources
+      - path: StreamHubSafari/Resources/content.js
+        buildPhase: resources
+      - path: StreamHubSafari/Resources/_locales
+        type: folder
+        buildPhase: resources
+      - path: StreamHubSafari/Resources/images
         type: folder
         buildPhase: resources
     info:
