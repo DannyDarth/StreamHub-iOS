@@ -28,6 +28,8 @@ struct ContentView: View {
         }
     }
     @State private var showingFollowed = false
+    /// YouTube links shared to StreamHub ("Open in StreamHub", streamhub://)
+    @ObservedObject private var links = YouTubeLinks.shared
     @ObservedObject private var updates = UpdateChecker.shared
     @Environment(\.scenePhase) private var scenePhase
 
@@ -103,10 +105,26 @@ struct ContentView: View {
             .onChange(of: platform) { newValue in
                 if newValue != .youtube { YouTubePlayerHost.shared.close() }
             }
+            // a YouTube link shared to StreamHub: the YouTube tab plays it full size
+            .onAppear { openSharedVideo() }
+            .onChange(of: links.pending) { _ in openSharedVideo() }
             .sheet(isPresented: $showingFollowed) {
                 NavigationStack { FollowedView() }
             }
             .toolbar(.hidden, for: .navigationBar)
+        }
+    }
+
+    private func openSharedVideo() {
+        guard let video = links.pending else { return }
+        links.pending = nil
+        youtubeOn = true
+        platform = .youtube
+        Task { @MainActor in
+            // the YouTube tab shows first; it presents the bigger player
+            try? await Task.sleep(nanoseconds: 300_000_000)
+            YouTubePlayerHost.shared.play(video)
+            YouTubePlayerHost.shared.expanded = true
         }
     }
 

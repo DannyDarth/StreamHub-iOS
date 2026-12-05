@@ -33,6 +33,10 @@ struct StreamHubApp: App {
                 }
             }
             .preferredColorScheme(.dark)
+            // "Open in StreamHub" from the share sheet, or a streamhub:// link
+            .onOpenURL { url in
+                Task { await YouTubeLinks.shared.open(url) }
+            }
             .task {
                 // thumbnails stay on the phone instead of downloading again
                 URLCache.shared = URLCache(memoryCapacity: 64 * 1024 * 1024, diskCapacity: 300 * 1024 * 1024)

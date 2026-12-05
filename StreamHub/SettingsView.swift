@@ -152,6 +152,16 @@ struct SettingsView: View {
                 Text("Parts of videos the SponsorBlock community marked. Skip automatically jumps past them; Show a Skip button lets you choose each time. Applies to the next video you open.")
             }
             }
+            if youtubeOn {
+            Section {
+                Text("Share a YouTube link to StreamHub: tap Share (or press and hold the link) and choose StreamHub.")
+                Text("Or let links open StreamHub by themselves: delete the YouTube app so links open in Safari, then turn on StreamHub in Settings → Apps → Safari → Extensions and allow it on youtube.com.")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+            } header: {
+                Text("YouTube links from other apps")
+            }
+            }
             if twitchOn {
             Section("Playback") {
                 Text("Twitch streams play ad-free through StreamHub's ad-free servers. Kick uses its regular player.")
