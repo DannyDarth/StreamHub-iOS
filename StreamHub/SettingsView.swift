@@ -44,6 +44,10 @@ struct SettingsView: View {
     }
     @State private var sponsorBlock = SponsorBlock.actions
     @State private var signOutConfirm = false
+    /// The release Check now found, for the "download it?" prompt.
+    @State private var offered: UpdateChecker.Release?
+    @State private var ipaCopied = false
+    @Environment(\.openURL) private var openURL
     @State private var signedOut = false
 
     private func signOut() {
@@ -160,11 +164,33 @@ struct SettingsView: View {
                 Toggle("Check for updates", isOn: $checkForUpdates)
                 LabeledContent("Version", value: UpdateChecker.currentVersion)
                 Button(updates.checking ? "Checking…" : "Check now") {
-                    Task { await updates.check(force: true) }
+                    Task {
+                        await updates.check(force: true)
+                        ipaCopied = false
+                        offered = updates.available
+                    }
                 }
                 .disabled(updates.checking)
+                .confirmationDialog(
+                    "Would you like to download the newest update?",
+                    isPresented: Binding(get: { offered != nil }, set: { if !$0 { offered = nil } }),
+                    titleVisibility: .visible,
+                    presenting: offered
+                ) { release in
+                    if let ipa = release.ipa {
+                        Button("Download the IPA") { openURL(ipa) }
+                        Button("Copy the IPA link") {
+                            UIPasteboard.general.url = ipa
+                            ipaCopied = true
+                        }
+                    }
+                    Button("Open the release page") { openURL(release.page) }
+                    Button("Not now", role: .cancel) {}
+                } message: { release in
+                    Text("StreamHub iOS \(release.version) is available (you have \(UpdateChecker.currentVersion)). Install it with your signing service.")
+                }
                 if let status = updates.status {
-                    Text(status)
+                    Text(ipaCopied ? "IPA link copied: paste it into your signing service." : status)
                         .font(.footnote)
                         .foregroundStyle(.secondary)
                 }
