@@ -8,8 +8,8 @@ settings:
     SWIFT_VERSION: "5.0"
     # the app's version (the share extension's too): a version without a
     # "streamhub-ios-v<version>" release is published as one
-    MARKETING_VERSION: "1.9.2"
-    CURRENT_PROJECT_VERSION: "192"
+    MARKETING_VERSION: "1.9.3"
+    CURRENT_PROJECT_VERSION: "193"
 targets:
   StreamHub:
     type: application
