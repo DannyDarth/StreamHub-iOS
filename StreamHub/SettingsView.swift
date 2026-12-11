@@ -22,6 +22,7 @@ struct SettingsView: View {
     @AppStorage(YouTubeFilter.wordsKey) private var hiddenWords = ""
     @ObservedObject private var filters = YouTubeFilter.shared
     @AppStorage(Service.twitch.key) private var twitchOn = true
+    @AppStorage(TwitchAdFreeResolver.hideAdsKey) private var hideTwitchAds = true
     @AppStorage(Service.kick.key) private var kickOn = true
     @AppStorage(Service.youtube.key) private var youtubeOn = true
     @AppStorage(Service.crunchyroll.key) private var crunchyrollOn = true
@@ -91,6 +92,15 @@ struct SettingsView: View {
                 Text("Select services to activate")
             } footer: {
                 Text("A service that's off is hidden from the main screen, Followed and these settings until you turn it back on. Its sign-in and settings are kept.")
+            }
+            if twitchOn {
+            Section {
+                Toggle("Hide ads instead of stopping", isOn: $hideTwitchAds)
+            } header: {
+                Text("Twitch")
+            } footer: {
+                Text("When every ad-free server has an ad, StreamHub plays the stream with the ad covered and muted until it's over, instead of stopping. The ad is never shown.")
+            }
             }
             if youtubeOn {
             Section {

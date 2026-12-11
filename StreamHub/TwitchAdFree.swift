@@ -17,9 +17,12 @@ enum TwitchAdMarkers {
             || lower.contains("x-tv-twitch-ad-") {
             return true
         }
-        // ad segments are titled "Amazon|…" in their #EXTINF tag
+        // ad segments are titled as ads ("Amazon|…", "DCM|…", "InnovidAds…") in their #EXTINF tag;
+        // the stream's own are titled "live" (some copies carry ads without the markers above)
         return playlist.split(separator: "\n").contains { line in
-            line.hasPrefix("#EXTINF") && line.contains("Amazon")
+            guard line.hasPrefix("#EXTINF"), let comma = line.firstIndex(of: ",") else { return false }
+            let title = line[line.index(after: comma)...].trimmingCharacters(in: .whitespaces)
+            return !title.isEmpty && !title.lowercased().hasPrefix("live")
         }
     }
 }
@@ -43,8 +46,17 @@ enum TwitchAdFreeResolver {
         .forwardProxy(host: "chromium.api.cdn-perfprod.com", port: 2023),
         .playlistProxy(base: URL(string: "https://lb-na.cdn-perfprod.com")!),
         .playlistProxy(base: URL(string: "https://lb-eu.cdn-perfprod.com")!),
-        .playlistProxy(base: URL(string: "https://eu.luminous.dev")!)
+        .playlistProxy(base: URL(string: "https://eu.luminous.dev")!),
+        .playlistProxy(base: URL(string: "https://eu2.luminous.dev")!),
+        .playlistProxy(base: URL(string: "https://as.luminous.dev")!)
     ]
+
+    /// Settings → Twitch: when every server has an ad, play the stream with the ad hidden (picture
+    /// covered, sound off) until it's over, instead of stopping.
+    static let hideAdsKey = "streamhub.twitchHideAds"
+    static var hideAds: Bool {
+        UserDefaults.standard.object(forKey: hideAdsKey) as? Bool ?? true
+    }
 
     struct Resolved {
         let route: Route
@@ -79,6 +91,13 @@ enum TwitchAdFreeResolver {
 
     /// Resolve through one route, and make sure the stream doesn't start with ads.
     static func resolve(channel: String, route: Route) async throws -> Resolved {
+        let (resolved, ads) = try await resolveChecked(channel: channel, route: route)
+        if ads { throw Failure.containsAds }
+        return resolved
+    }
+
+    /// A route's stream, and whether it has an ad right now.
+    static func resolveChecked(channel: String, route: Route) async throws -> (Resolved, Bool) {
         guard isValidChannel(channel) else { throw Failure.invalidChannel }
         let resolved: Resolved
         switch route {
@@ -87,10 +106,7 @@ enum TwitchAdFreeResolver {
         case .playlistProxy(let base):
             resolved = try await resolvePlaylistProxy(channel: channel.lowercased(), base: base, route: route)
         }
-        if try await firstMediaPlaylistHasAds(resolved) {
-            throw Failure.containsAds
-        }
-        return resolved
+        return (resolved, try await firstMediaPlaylistHasAds(resolved))
     }
 
     private static func validMaster(_ data: Data, _ response: URLResponse) -> String? {
@@ -141,10 +157,19 @@ enum TwitchAdFreeResolver {
     }
 
     /// TTV.LOL API: the proxy requests the token and master playlist itself.
+    /// A playlist server's master playlist: asked at its current address (/live/<channel>, as
+    /// luminous and TTV LOL PRO answer now), then at the old TTV.LOL one (/playlist/<channel>.m3u8).
     private static func resolvePlaylistProxy(channel: String, base: URL, route: Route) async throws -> Resolved {
+        if let resolved = try? await resolvePlaylistProxy(channel: channel, base: base, route: route, path: "live/\(channel)") {
+            return resolved
+        }
+        return try await resolvePlaylistProxy(channel: channel, base: base, route: route, path: "playlist/\(channel).m3u8")
+    }
+
+    private static func resolvePlaylistProxy(channel: String, base: URL, route: Route, path: String) async throws -> Resolved {
         var components = URLComponents(url: base, resolvingAgainstBaseURL: false)
         let prefix = (components?.path ?? "").trimmingCharacters(in: CharacterSet(charactersIn: "/"))
-        components?.path = (prefix.isEmpty ? "" : "/" + prefix) + "/playlist/\(channel).m3u8"
+        components?.path = (prefix.isEmpty ? "" : "/" + prefix) + "/" + path
         components?.queryItems = [
             URLQueryItem(name: "platform", value: "web"),
             URLQueryItem(name: "allow_source", value: "true"),
@@ -268,6 +293,8 @@ struct TwitchAdFreePlayerView: View {
         case connecting
         case playing(server: String)
         case switching
+        /// every server has the ad: it plays covered and muted until it's over
+        case hidingAd
         case failed(String)
     }
 
@@ -290,6 +317,19 @@ struct TwitchAdFreePlayerView: View {
                     if let player {
                         VideoPlayer(player: player)
                             .aspectRatio(16.0 / 9.0, contentMode: .fit)
+                            .overlay {
+                                if phase == .hidingAd {
+                                    ZStack {
+                                        Color.black
+                                        Text("Ad break: hidden until the stream is back")
+                                            .font(.subheadline)
+                                            .foregroundStyle(.white.opacity(0.85))
+                                            .multilineTextAlignment(.center)
+                                            .padding()
+                                    }
+                                    .allowsHitTesting(false)
+                                }
+                            }
                     } else if case .failed(let message) = phase {
                         failure(message)
                     } else {
@@ -375,6 +415,8 @@ struct TwitchAdFreePlayerView: View {
             return TwitchAdBlockBadge(level: adsGotThrough == 0 ? .ok : .warning, title: "Ad-free", detail: "via \(server)\(ads)")
         case .switching:
             return TwitchAdBlockBadge(level: .warning, title: "Ad detected", detail: "Switching to another server")
+        case .hidingAd:
+            return TwitchAdBlockBadge(level: .warning, title: "Ad blocked", detail: "Hidden and muted until it's over")
         case .failed:
             return TwitchAdBlockBadge(level: .failed, title: "No ad-free stream", detail: "Not playing, to avoid ads")
         }
@@ -417,17 +459,28 @@ struct TwitchAdFreePlayerView: View {
         let routes = TwitchAdFreeResolver.routes
         if player == nil { phase = .connecting }
         let first = min(max(0, index), routes.count)
+        var withAd: (TwitchAdFreeResolver.Resolved, Int)?
         for offset in first..<routes.count {
             let route = routes[offset]
-            guard let resolved = try? await TwitchAdFreeResolver.resolve(channel: channel, route: route) else {
+            guard let result = try? await TwitchAdFreeResolver.resolveChecked(channel: channel, route: route) else {
                 continue
             }
+            let (resolved, ads) = result
             guard attempt == current, !Task.isCancelled else { return }
+            if ads {
+                if withAd == nil { withAd = (resolved, offset) }
+                continue
+            }
             if await play(resolved, routeIndex: offset, attemptID: current) {
                 return
             }
         }
         guard attempt == current else { return }
+        // every server has the ad: play it hidden until it's over (Settings → Twitch), never shown
+        if TwitchAdFreeResolver.hideAds, let candidate = withAd,
+           await play(candidate.0, routeIndex: candidate.1, attemptID: current, hidden: true) {
+            return
+        }
         adWatcher?.cancel()
         adWatcher = nil
         player?.pause()
@@ -438,23 +491,59 @@ struct TwitchAdFreePlayerView: View {
     }
 
     @MainActor
-    private func play(_ resolved: TwitchAdFreeResolver.Resolved, routeIndex index: Int, attemptID: UUID) async -> Bool {
+    private func play(_ resolved: TwitchAdFreeResolver.Resolved, routeIndex index: Int, attemptID: UUID,
+                      hidden: Bool = false) async -> Bool {
         guard let mediaURL = resolved.mediaURL, attempt == attemptID else { return false }
 
         routeIndex = index
+        // the cover goes up before the ad can show
+        if hidden { phase = .hidingAd }
         let item = AVPlayerItem(url: mediaURL)
         if let player {
             player.replaceCurrentItem(with: item)
+            player.isMuted = hidden
             player.play()
         } else {
             let newPlayer = AVPlayer(playerItem: item)
+            newPlayer.isMuted = hidden
             player = newPlayer
             newPlayer.play()
         }
-        phase = .playing(server: resolved.route.label)
-        flashBadge()
-        watchForAds(mediaURL, attemptID: attemptID)
+        if hidden {
+            adsGotThrough += 1
+            flashBadge()
+            watchAdEnd(mediaURL, server: resolved.route.label, attemptID: attemptID)
+        } else {
+            phase = .playing(server: resolved.route.label)
+            flashBadge()
+            watchForAds(mediaURL, attemptID: attemptID)
+        }
         return true
+    }
+
+    /// While an ad plays hidden: uncover the stream once its playlist has no ad (twice in a row,
+    /// so a gap between two ads doesn't count).
+    @MainActor
+    private func watchAdEnd(_ mediaURL: URL, server: String, attemptID: UUID) {
+        adWatcher?.cancel()
+        adWatcher = Task { @MainActor in
+            var clean = 0
+            while !Task.isCancelled {
+                try? await Task.sleep(nanoseconds: 3_000_000_000)
+                guard !Task.isCancelled, attempt == attemptID else { return }
+                if await TwitchAdFreeResolver.mediaPlaylistHasAds(mediaURL) {
+                    clean = 0
+                    continue
+                }
+                clean += 1
+                guard clean >= 2 else { continue }
+                player?.isMuted = false
+                phase = .playing(server: server)
+                flashBadge()
+                watchForAds(mediaURL, attemptID: attemptID)
+                return
+            }
+        }
     }
 
     /// Re-check the playing media playlist every few seconds; switch servers if ads show up.
