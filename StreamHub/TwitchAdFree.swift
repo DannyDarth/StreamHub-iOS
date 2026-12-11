@@ -318,7 +318,7 @@ struct TwitchAdFreePlayerView: View {
                         VideoPlayer(player: player)
                             .aspectRatio(16.0 / 9.0, contentMode: .fit)
                             .overlay {
-                                if phase == .hidingAd {
+                                if phase == .hidingAd || phase == .switching {
                                     ZStack {
                                         Color.black
                                         Text("Ad break: hidden until the stream is back")
@@ -552,11 +552,13 @@ struct TwitchAdFreePlayerView: View {
         adWatcher?.cancel()
         adWatcher = Task { @MainActor in
             while !Task.isCancelled {
-                try? await Task.sleep(nanoseconds: 4_000_000_000)
+                try? await Task.sleep(nanoseconds: 2_000_000_000)
                 guard !Task.isCancelled, attempt == attemptID else { return }
                 if await TwitchAdFreeResolver.mediaPlaylistHasAds(mediaURL) {
                     guard !Task.isCancelled, attempt == attemptID else { return }
-                    // don't show the ad while another server is found
+                    // cover and mute it straight away, then find another server
+                    player?.isMuted = true
+                    phase = .switching
                     player?.pause()
                     adsGotThrough += 1
                     phase = .switching
