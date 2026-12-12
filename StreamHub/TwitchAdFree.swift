@@ -31,13 +31,31 @@ enum TwitchAdFreeResolver {
     enum Route {
         case forwardProxy(host: String, port: Int)
         case playlistProxy(base: URL)
+        /// asked for as you, from the hidden Twitch page (see TwitchPage)
+        case signedIn
+        /// another kind of player's copy, during an ad break (see TwitchPage)
+        case adFreeCopy
 
         var label: String {
             switch self {
             case .forwardProxy(let host, _): return host
             case .playlistProxy(let base): return base.host ?? base.absoluteString
+            case .signedIn: return "Twitch (signed in)"
+            case .adFreeCopy: return "an ad-free copy"
             }
         }
+    }
+
+    /// The stream asked for as you (TwitchPage), if it has no ad now.
+    static func resolveSignedIn(channel: String) async -> Resolved? {
+        guard let master = await TwitchPage.shared.signedMaster(channel: channel) else { return nil }
+        var request = URLRequest(url: master)
+        request.timeoutInterval = 10
+        guard let (data, response) = try? await URLSession.shared.data(for: request),
+              let text = validMaster(data, response) else { return nil }
+        let resolved = Resolved(route: .signedIn, masterURL: master, masterPlaylist: text)
+        guard let ads = try? await firstMediaPlaylistHasAds(resolved), !ads else { return nil }
+        return resolved
     }
 
     /// Same servers and order as StreamHub desktop's default list.
@@ -105,6 +123,8 @@ enum TwitchAdFreeResolver {
             resolved = try await resolveForwardProxy(channel: channel.lowercased(), host: host, port: port, route: route)
         case .playlistProxy(let base):
             resolved = try await resolvePlaylistProxy(channel: channel.lowercased(), base: base, route: route)
+        case .signedIn, .adFreeCopy:
+            throw Failure.unavailable
         }
         return (resolved, try await firstMediaPlaylistHasAds(resolved))
     }
@@ -295,6 +315,8 @@ struct TwitchAdFreePlayerView: View {
         case switching
         /// every server has the ad: it plays covered and muted until it's over
         case hidingAd
+        /// during the ad break, another kind of player's ad-free copy plays (lower quality)
+        case playingCopy
         case failed(String)
     }
 
@@ -306,6 +328,9 @@ struct TwitchAdFreePlayerView: View {
     @State private var adsGotThrough = 0
     @State private var showBadge = true
     @State private var badgeHideTask: Task<Void, Never>?
+    /// the stream's own playlist while an ad-free copy plays (to go back to after the ad break)
+    @State private var mainResolved: TwitchAdFreeResolver.Resolved?
+    @State private var copyTask: Task<Void, Never>?
 
     var body: some View {
         ZStack {
@@ -348,8 +373,14 @@ struct TwitchAdFreePlayerView: View {
                 Spacer(minLength: 0)
             }
         }
-        .task { await start(from: 0) }
-        .onDisappear { stop() }
+        .task {
+            TwitchPage.shared.keep(true)
+            await start(from: 0)
+        }
+        .onDisappear {
+            stop()
+            TwitchPage.shared.keep(false)
+        }
     }
 
     private var header: some View {
@@ -417,6 +448,8 @@ struct TwitchAdFreePlayerView: View {
             return TwitchAdBlockBadge(level: .warning, title: "Ad detected", detail: "Switching to another server")
         case .hidingAd:
             return TwitchAdBlockBadge(level: .warning, title: "Ad blocked", detail: "Hidden and muted until it's over")
+        case .playingCopy:
+            return TwitchAdBlockBadge(level: .ok, title: "Ad break skipped", detail: "Ad-free copy (lower quality) until the stream is back")
         case .failed:
             return TwitchAdBlockBadge(level: .failed, title: "No ad-free stream", detail: "Not playing, to avoid ads")
         }
@@ -438,6 +471,8 @@ struct TwitchAdFreePlayerView: View {
     @MainActor
     private func stop() {
         attempt = UUID()
+        copyTask?.cancel()
+        copyTask = nil
         badgeHideTask?.cancel()
         adWatcher?.cancel()
         adWatcher = nil
@@ -460,6 +495,11 @@ struct TwitchAdFreePlayerView: View {
         if player == nil { phase = .connecting }
         let first = min(max(0, index), routes.count)
         var withAd: (TwitchAdFreeResolver.Resolved, Int)?
+        copyTask?.cancel()
+        // signed in to Twitch (Settings → Twitch): the stream as you, at the same time
+        let signedTask: Task<TwitchAdFreeResolver.Resolved?, Never>? = TwitchPage.asYou
+            ? Task { await TwitchAdFreeResolver.resolveSignedIn(channel: channel) }
+            : nil
         for offset in first..<routes.count {
             let route = routes[offset]
             guard let result = try? await TwitchAdFreeResolver.resolveChecked(channel: channel, route: route) else {
@@ -474,6 +514,12 @@ struct TwitchAdFreePlayerView: View {
             if await play(resolved, routeIndex: offset, attemptID: current) {
                 return
             }
+        }
+        guard attempt == current else { return }
+        // no server's stream without the ad: yours, if Twitch left the ad out for you
+        if let signedTask, let signed = await signedTask.value, attempt == current,
+           await play(signed, routeIndex: routes.count, attemptID: current) {
+            return
         }
         guard attempt == current else { return }
         // every server has the ad: play it hidden until it's over (Settings → Twitch), never shown
@@ -513,12 +559,71 @@ struct TwitchAdFreePlayerView: View {
             adsGotThrough += 1
             flashBadge()
             watchAdEnd(mediaURL, server: resolved.route.label, attemptID: attemptID)
+            // and an ad-free copy to play instead (Settings → Twitch)
+            if TwitchPage.adFreeCopy { findCopy(main: resolved, attemptID: attemptID) }
         } else {
             phase = .playing(server: resolved.route.label)
             flashBadge()
             watchForAds(mediaURL, attemptID: attemptID)
         }
         return true
+    }
+
+    /// During a hidden ad break: look for another kind of player's copy without the ad (watching
+    /// the copies that have it now, as theirs can end first) and play it until the stream is back.
+    @MainActor
+    private func findCopy(main: TwitchAdFreeResolver.Resolved, attemptID: UUID) {
+        copyTask?.cancel()
+        copyTask = Task { @MainActor in
+            let found = await TwitchPage.shared.adFreeCopy(channel: channel)
+            var url = found.url
+            let until = Date().addingTimeInterval(180)
+            while url == nil, !found.waiting.isEmpty, Date() < until {
+                guard !Task.isCancelled, attempt == attemptID, phase == .hidingAd else { return }
+                for candidate in found.waiting {
+                    if await TwitchAdFreeResolver.mediaPlaylistHasAds(candidate) { continue }
+                    url = candidate
+                    break
+                }
+                if url == nil { try? await Task.sleep(nanoseconds: 2_000_000_000) }
+            }
+            guard let url, !Task.isCancelled, attempt == attemptID, phase == .hidingAd else { return }
+            playCopy(url, main: main, attemptID: attemptID)
+        }
+    }
+
+    @MainActor
+    private func playCopy(_ copy: URL, main: TwitchAdFreeResolver.Resolved, attemptID: UUID) {
+        guard let mainMedia = main.mediaURL else { return }
+        mainResolved = main
+        player?.replaceCurrentItem(with: AVPlayerItem(url: copy))
+        player?.isMuted = false
+        player?.play()
+        phase = .playingCopy
+        flashBadge()
+        // back to the stream's own playlist once it has no ad (twice in a row)
+        adWatcher?.cancel()
+        adWatcher = Task { @MainActor in
+            var clean = 0
+            while !Task.isCancelled {
+                try? await Task.sleep(nanoseconds: 3_000_000_000)
+                guard !Task.isCancelled, attempt == attemptID else { return }
+                // the copy got an ad too: hidden again
+                if await TwitchAdFreeResolver.mediaPlaylistHasAds(copy) {
+                    player?.isMuted = true
+                    _ = await play(main, routeIndex: routeIndex, attemptID: attemptID, hidden: true)
+                    return
+                }
+                if await TwitchAdFreeResolver.mediaPlaylistHasAds(mainMedia) {
+                    clean = 0
+                    continue
+                }
+                clean += 1
+                guard clean >= 2 else { continue }
+                _ = await play(main, routeIndex: routeIndex, attemptID: attemptID)
+                return
+            }
+        }
     }
 
     /// While an ad plays hidden: uncover the stream once its playlist has no ad (twice in a row,
