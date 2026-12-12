@@ -156,6 +156,35 @@ struct TwitchBrowserView: UIViewRepresentable {
           }, true);
           // Only genuine user taps open StreamHub playback. Twitch may change
           // routes automatically during sign-in, including to profile pages.
+          // Some results (search) aren't links: Twitch changes its route in script after the tap.
+          // A route change to a channel within 2 s of a real tap opens StreamHub's player too,
+          // and Twitch's page goes back, so its player never starts.
+          let lastTap = 0;
+          const tapped = (e) => { if (e.isTrusted) lastTap = Date.now(); };
+          document.addEventListener('touchend', tapped, true);
+          document.addEventListener('click', tapped, true);
+          const routed = () => {
+            if (!window.__streamhubProxyEnabled || Date.now() - lastTap > 2000) return;
+            const parts = location.pathname.split('/').filter(Boolean);
+            if (parts.length !== 1 || !/^[a-zA-Z0-9_]{3,25}$/.test(parts[0]) ||
+                reserved.has(parts[0].toLowerCase())) return;
+            if (window.__streamhubAllowPlayback === true) return;
+            lastTap = 0;
+            if (window.webkit && window.webkit.messageHandlers &&
+                window.webkit.messageHandlers.streamhubChannelTap) {
+              window.webkit.messageHandlers.streamhubChannelTap.postMessage(parts[0]);
+              history.back();
+            }
+          };
+          for (const name of ['pushState', 'replaceState']) {
+            const original = history[name];
+            history[name] = function() {
+              const result = original.apply(this, arguments);
+              setTimeout(routed, 0);
+              return result;
+            };
+          }
+          window.addEventListener('popstate', () => setTimeout(routed, 0));
         })();
         """
         configuration.userContentController.addUserScript(
@@ -236,6 +265,33 @@ struct TwitchBrowserView: UIViewRepresentable {
             WKUserScript(source: hideAppPromptScript, injectionTime: .atDocumentEnd, forMainFrameOnly: true)
         )
 
+        // The Twitch tab is for browsing: Twitch's own previews (autoplaying streams on the front
+        // page, search and directory) play with Twitch's ads, so they're stopped and hidden. Streams
+        // play in StreamHub's ad-free player. Only "Watch in the regular Twitch player" plays here.
+        let noPreviewsScript = """
+        (() => {
+          if (window.__streamhubNoPreviews) return;
+          window.__streamhubNoPreviews = true;
+          const allowed = () => window.__streamhubAllowPlayback === true;
+          const style = document.createElement('style');
+          style.textContent = 'html:not(.sh-allow-playback) video { visibility: hidden !important; }';
+          (document.head || document.documentElement).appendChild(style);
+          const stop = (v) => { if (allowed()) return; try { v.muted = true; v.pause(); } catch (e) {} };
+          document.addEventListener('play', (e) => { if (e.target instanceof HTMLVideoElement) stop(e.target); }, true);
+          document.addEventListener('playing', (e) => { if (e.target instanceof HTMLVideoElement) stop(e.target); }, true);
+          const sweep = () => {
+            document.documentElement.classList.toggle('sh-allow-playback', allowed());
+            document.querySelectorAll('video').forEach(stop);
+          };
+          new MutationObserver(sweep).observe(document.documentElement, { childList: true, subtree: true });
+          setInterval(sweep, 1000);
+          sweep();
+        })();
+        """
+        configuration.userContentController.addUserScript(
+            WKUserScript(source: noPreviewsScript, injectionTime: .atDocumentStart, forMainFrameOnly: false)
+        )
+
         let webView = WKWebView(frame: .zero, configuration: configuration)
         // Browsed pages may share an authenticated website data store.
         // Keep Web Inspector unavailable in production.
@@ -266,6 +322,7 @@ struct TwitchBrowserView: UIViewRepresentable {
     func updateUIView(_ webView: WKWebView, context: Context) {
         context.coordinator.onChannelSelected = onChannelSelected
         context.coordinator.allowedWebChannel = allowedWebChannel
+        context.coordinator.applyPlaybackAllowance()
         context.coordinator.proxyEnabled = true
         context.coordinator.syncProxySetting()
         if context.coordinator.playbackSuspended != playbackSuspended {
@@ -287,6 +344,14 @@ struct TwitchBrowserView: UIViewRepresentable {
 
     final class Coordinator: NSObject, WKNavigationDelegate, WKScriptMessageHandler {
         weak var webView: WKWebView?
+
+        /// Twitch's own player only plays on the channel you chose to watch there (with ads).
+        func applyPlaybackAllowance() {
+            guard let webView else { return }
+            let path = webView.url?.path.trimmingCharacters(in: CharacterSet(charactersIn: "/")).lowercased() ?? ""
+            let allow = allowedWebChannel.map { path == $0.lowercased() } ?? false
+            webView.evaluateJavaScript("window.__streamhubAllowPlayback = \(allow ? "true" : "false")")
+        }
         var currentRootURL: URL?
         var onChannelSelected: ((String) -> Void)?
         var proxyEnabled = false
@@ -300,6 +365,8 @@ struct TwitchBrowserView: UIViewRepresentable {
         }
 
         func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+            // "Watch in the regular Twitch player": that channel's page may play
+            applyPlaybackAllowance()
             syncProxySetting()
         }
 

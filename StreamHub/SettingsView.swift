@@ -22,6 +22,9 @@ struct SettingsView: View {
     @AppStorage(YouTubeFilter.wordsKey) private var hiddenWords = ""
     @ObservedObject private var filters = YouTubeFilter.shared
     @AppStorage(Service.twitch.key) private var twitchOn = true
+    @AppStorage(TwitchAdFreeResolver.hideAdsKey) private var hideTwitchAds = true
+    @AppStorage(TwitchPage.asYouKey) private var twitchAsYou = true
+    @AppStorage(TwitchPage.copyKey) private var twitchAdFreeCopy = true
     @AppStorage(Service.kick.key) private var kickOn = true
     @AppStorage(Service.youtube.key) private var youtubeOn = true
     @AppStorage(Service.crunchyroll.key) private var crunchyrollOn = true
@@ -91,6 +94,17 @@ struct SettingsView: View {
                 Text("Select services to activate")
             } footer: {
                 Text("A service that's off is hidden from the main screen, Followed and these settings until you turn it back on. Its sign-in and settings are kept.")
+            }
+            if twitchOn {
+            Section {
+                Toggle("Ask for streams as you", isOn: $twitchAsYou)
+                Toggle("Ad-free copy during ad breaks", isOn: $twitchAdFreeCopy)
+                Toggle("Hide ads instead of stopping", isOn: $hideTwitchAds)
+            } header: {
+                Text("Twitch")
+            } footer: {
+                Text("Ask for streams as you: when you're signed in on the Twitch tab, StreamHub also asks Twitch for the stream as you, as twitch.tv does. Twitch usually leaves the opening ad out then, so streams start at full quality. Your sign-in stays with Twitch's page in StreamHub.\n\nAd-free copy: during an ad break, StreamHub plays a lower-quality copy of the stream without the ad, and goes back to full quality when the break is over.\n\nHide ads: when there's no ad-free stream at all, the stream plays with the ad covered and muted until it's over, instead of stopping. The ad is never shown.")
+            }
             }
             if youtubeOn {
             Section {
