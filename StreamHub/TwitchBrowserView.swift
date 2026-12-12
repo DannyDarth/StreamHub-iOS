@@ -156,6 +156,35 @@ struct TwitchBrowserView: UIViewRepresentable {
           }, true);
           // Only genuine user taps open StreamHub playback. Twitch may change
           // routes automatically during sign-in, including to profile pages.
+          // Some results (search) aren't links: Twitch changes its route in script after the tap.
+          // A route change to a channel within 2 s of a real tap opens StreamHub's player too,
+          // and Twitch's page goes back, so its player never starts.
+          let lastTap = 0;
+          const tapped = (e) => { if (e.isTrusted) lastTap = Date.now(); };
+          document.addEventListener('touchend', tapped, true);
+          document.addEventListener('click', tapped, true);
+          const routed = () => {
+            if (!window.__streamhubProxyEnabled || Date.now() - lastTap > 2000) return;
+            const parts = location.pathname.split('/').filter(Boolean);
+            if (parts.length !== 1 || !/^[a-zA-Z0-9_]{3,25}$/.test(parts[0]) ||
+                reserved.has(parts[0].toLowerCase())) return;
+            if (window.__streamhubAllowPlayback === true) return;
+            lastTap = 0;
+            if (window.webkit && window.webkit.messageHandlers &&
+                window.webkit.messageHandlers.streamhubChannelTap) {
+              window.webkit.messageHandlers.streamhubChannelTap.postMessage(parts[0]);
+              history.back();
+            }
+          };
+          for (const name of ['pushState', 'replaceState']) {
+            const original = history[name];
+            history[name] = function() {
+              const result = original.apply(this, arguments);
+              setTimeout(routed, 0);
+              return result;
+            };
+          }
+          window.addEventListener('popstate', () => setTimeout(routed, 0));
         })();
         """
         configuration.userContentController.addUserScript(
