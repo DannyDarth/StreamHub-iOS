@@ -688,6 +688,7 @@ struct YouTubeChannelView: View {
     var compact = false
     @State private var page: YTChannelPage?
     @State private var error: String?
+    @ObservedObject private var filter = YouTubeFilter.shared
 
     var body: some View {
         ScrollView {
@@ -698,6 +699,8 @@ struct YouTubeChannelView: View {
                         Text(page.name).font(.title2.weight(.bold))
                     }
                     .padding(.horizontal, 16)
+                    dontRecommend(page)
+                        .padding(.horizontal, 16)
                     if !page.description.isEmpty {
                         Text(page.description).font(.footnote).foregroundStyle(.secondary).lineLimit(3)
                             .padding(.horizontal, 16)
@@ -712,6 +715,7 @@ struct YouTubeChannelView: View {
             .padding(.vertical, 8)
         }
         .navigationTitle(compact ? "" : (page?.name ?? ""))
+        .animation(.default, value: filter.hiddenChannels.count)
         .navigationBarTitleDisplayMode(.inline)
         .task {
             do {
@@ -719,6 +723,33 @@ struct YouTubeChannelView: View {
                 loaded.videos = await YouTubeFilter.shared.clean(loaded.videos, channels: false)
                 page = loaded
             } catch { self.error = error.localizedDescription }
+        }
+    }
+
+    /// Don't recommend channel: nothing from it in any list (Home, Subscriptions, search, Shorts);
+    /// undone here or in Settings → YouTube → Hidden channels.
+    @ViewBuilder
+    private func dontRecommend(_ page: YTChannelPage) -> some View {
+        if let hidden = filter.hiddenChannels.first(where: { $0.id == id }) {
+            VStack(alignment: .leading, spacing: 6) {
+                Label("Not recommended: nothing from \(page.name) shows in your lists", systemImage: "hand.raised.fill")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+                Button("Recommend again") {
+                    filter.unhide(hidden)
+                    filter.changed()
+                }
+                .buttonStyle(.bordered)
+            }
+        } else {
+            Button {
+                filter.hide(channelId: id, name: page.name)
+                filter.changed()
+            } label: {
+                Label("Don't recommend channel", systemImage: "hand.raised")
+            }
+            .buttonStyle(.bordered)
+            .tint(.red)
         }
     }
 }
