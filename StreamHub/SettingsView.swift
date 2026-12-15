@@ -16,6 +16,7 @@ struct SettingsView: View {
     ]
 
     @AppStorage(UpdateChecker.enabledKey) private var checkForUpdates = true
+    @AppStorage(UpdateChecker.testsKey) private var testBuilds = false
     @ObservedObject private var updates = UpdateChecker.shared
     @AppStorage("streamhub.ytComments") private var showYouTubeComments = true
     @AppStorage(YouTubeFilter.hideAIKey) private var hideAI = true
@@ -186,7 +187,11 @@ struct SettingsView: View {
             }
             Section {
                 Toggle("Check for updates", isOn: $checkForUpdates)
-                LabeledContent("Version", value: UpdateChecker.currentVersion)
+                Toggle("Tell me about test builds", isOn: $testBuilds)
+                    .onChange(of: testBuilds) { _ in
+                        Task { await updates.check(force: true) }
+                    }
+                LabeledContent("Version", value: UpdateChecker.displayVersion)
                 Button(updates.checking ? "Checking…" : "Check now") {
                     Task {
                         await updates.check(force: true)
@@ -211,7 +216,7 @@ struct SettingsView: View {
                     Button("Open the release page") { openURL(release.page) }
                     Button("Not now", role: .cancel) {}
                 } message: { release in
-                    Text("StreamHub iOS \(release.version) is available (you have \(UpdateChecker.currentVersion)). Install it with your signing service.")
+                    Text("StreamHub iOS \(release.version) is available (you have \(UpdateChecker.displayVersion)). Install it with your signing service.")
                 }
                 if let status = updates.status {
                     Text(ipaCopied ? "IPA link copied: paste it into your signing service." : status)
@@ -221,7 +226,7 @@ struct SettingsView: View {
             } header: {
                 Text("Updates")
             } footer: {
-                Text("StreamHub checks GitHub for a new version and shows a banner with a download link. Install the new IPA with your signing service (Signulous, AltStore, Sideloadly…). Use the same bundle ID so it installs over this one and keeps your settings and sign-ins.")
+                Text("StreamHub checks GitHub for a new version and shows a banner with a download link. Install the new IPA with your signing service (Signulous, AltStore, Sideloadly…). Use the same bundle ID so it installs over this one and keeps your settings and sign-ins.\n\nTest builds: new things to try before they're released. Turn it off to stay on releases; the next release then installs over a test build.")
             }
         }
         .navigationTitle("Settings")
