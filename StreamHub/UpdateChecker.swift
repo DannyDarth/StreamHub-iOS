@@ -15,6 +15,9 @@ final class UpdateChecker: ObservableObject {
     static let shared = UpdateChecker()
 
     static let enabledKey = "streamhub.updateCheck"
+    /// Settings → Updates → "Tell me about test builds": the newest test build counts too.
+    static let testsKey = "streamhub.updateTestBuilds"
+    private static let testURL = URL(string: "https://api.github.com/repos/DannyDarth/StreamHub-iOS/releases/tags/streamhub-ios-test")!
     private static let lastCheckKey = "streamhub.updateLastCheck"
     private static let skippedKey = "streamhub.updateSkippedVersion"
     private static let latestURL = URL(string: "https://api.github.com/repos/DannyDarth/StreamHub-iOS/releases/latest")!
@@ -36,6 +39,21 @@ final class UpdateChecker: ObservableObject {
         UserDefaults.standard.object(forKey: enabledKey) as? Bool ?? true
     }
 
+    static var tests: Bool {
+        UserDefaults.standard.bool(forKey: testsKey)
+    }
+
+    /// This copy's test build number (0: a release). Test builds have it in their Info.plist.
+    static var installedTestBuild: Int {
+        if let n = Bundle.main.object(forInfoDictionaryKey: "StreamHubTestBuild") as? String { return Int(n) ?? 0 }
+        return Bundle.main.object(forInfoDictionaryKey: "StreamHubTestBuild") as? Int ?? 0
+    }
+
+    /// "1.9.4", or "1.9.4 test build 812".
+    static var displayVersion: String {
+        installedTestBuild > 0 ? "\(currentVersion) test build \(installedTestBuild)" : currentVersion
+    }
+
     /// On launch and when the app comes back: at most every 6 hours, unless `force`.
     @MainActor
     func check(force: Bool = false) async {
@@ -47,16 +65,27 @@ final class UpdateChecker: ObservableObject {
         checking = true
         defer { checking = false }
         do {
-            let release = try await Self.latest()
+            var release = try await Self.latest()
+            var newer = Self.isNewer(release.version, than: Self.currentVersion)
+            // a test build, if it's newer than this copy and not older than the release
+            if Self.tests, let test = try? await Self.latestTest() {
+                let current = Self.currentVersion
+                let testNewer = Self.isNewer(test.base, than: current)
+                    || (test.base == current && test.run > Self.installedTestBuild)
+                if testNewer, !Self.isNewer(release.version, than: test.base) {
+                    release = test.release
+                    newer = true
+                }
+            }
             defaults.set(Date().timeIntervalSince1970, forKey: Self.lastCheckKey)
-            if Self.isNewer(release.version, than: Self.currentVersion) {
+            if newer {
                 if force || defaults.string(forKey: Self.skippedKey) != release.version {
                     available = release
                 }
                 status = "StreamHub iOS \(release.version) is available."
             } else {
                 available = nil
-                status = "You have the latest version (\(Self.currentVersion))."
+                status = "You have the latest version (\(Self.displayVersion))."
             }
         } catch {
             status = "Couldn't check for updates: \(error.localizedDescription)"
@@ -79,6 +108,7 @@ final class UpdateChecker: ObservableObject {
         }
         let tag_name: String
         let html_url: String
+        let body: String?
         let draft: Bool?
         let prerelease: Bool?
         let assets: [Asset]?
@@ -114,6 +144,40 @@ final class UpdateChecker: ObservableObject {
             .first { $0.name.hasSuffix(".ipa") && $0.browser_download_url.hasPrefix(releasesPrefix + "download/") }
             .flatMap { URL(string: $0.browser_download_url) }
         return Release(version: version, page: page, ipa: ipa)
+    }
+
+    /// The rolling test build prerelease (from the newest pull request build): its version, and
+    /// its build number (the "test-build:" and "base:" lines of its notes).
+    private static func latestTest() async throws -> (release: Release, base: String, run: Int) {
+        var request = URLRequest(url: testURL, timeoutInterval: 15)
+        request.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
+        request.setValue("StreamHub-iOS/\(currentVersion)", forHTTPHeaderField: "User-Agent")
+        let (data, response) = try await URLSession.shared.data(for: request)
+        guard let http = response as? HTTPURLResponse, http.statusCode == 200,
+              http.url?.host == "api.github.com", data.count < 1_000_000 else {
+            throw CheckError.badResponse
+        }
+        let release = try JSONDecoder().decode(GitHubRelease.self, from: data)
+        guard release.draft != true, release.prerelease == true,
+              release.tag_name == "streamhub-ios-test",
+              release.html_url.hasPrefix(releasesPrefix),
+              let page = URL(string: release.html_url),
+              let body = release.body else {
+            throw CheckError.badResponse
+        }
+        func field(_ name: String) -> String? {
+            body.split(whereSeparator: \.isNewline)
+                .first { $0.hasPrefix(name + ": ") }
+                .map { String($0.dropFirst(name.count + 2)).trimmingCharacters(in: .whitespaces) }
+        }
+        guard let run = field("test-build").flatMap(Int.init), run > 0,
+              let base = field("base"), !base.isEmpty, base.allSatisfy({ $0.isNumber || $0 == "." }) else {
+            throw CheckError.badResponse
+        }
+        let ipa = release.assets?
+            .first { $0.name.hasSuffix(".ipa") && $0.browser_download_url.hasPrefix(releasesPrefix + "download/") }
+            .flatMap { URL(string: $0.browser_download_url) }
+        return (Release(version: "\(base) test build \(run)", page: page, ipa: ipa), base, run)
     }
 
     /// "1.10.0" is newer than "1.9.2".

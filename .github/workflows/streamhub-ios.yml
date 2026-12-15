@@ -21,6 +21,8 @@ jobs:
     # Use a specific supported macOS runner generation instead of the moving latest alias.
     runs-on: macos-15
     timeout-minutes: 35
+    outputs:
+      version: ${{ steps.package.outputs.version }}
     steps:
       - name: Check out repository
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
@@ -75,6 +77,10 @@ jobs:
             -derivedDataPath "$RUNNER_TEMP/StreamHubDerived" \
             CODE_SIGNING_ALLOWED=NO build
       - name: Package unsigned IPA for local signing
+        id: package
+        env:
+          # pull requests from this repository: a test build (Settings → Tell me about test builds)
+          TEST_BUILD: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.run_number || '' }}
         run: |
           set -euo pipefail
           APP="$RUNNER_TEMP/StreamHubDerived/Build/Products/Release-iphoneos/StreamHub.app"
@@ -132,6 +138,10 @@ jobs:
           rm -rf "$RUNNER_TEMP/Payload"
           mkdir -p "$RUNNER_TEMP/Payload" dist
           cp -R "$APP" "$RUNNER_TEMP/Payload/StreamHub.app"
+          echo "version=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$APP/Info.plist")" >> "$GITHUB_OUTPUT"
+          if [ -n "$TEST_BUILD" ]; then
+            /usr/libexec/PlistBuddy -c "Add :StreamHubTestBuild string $TEST_BUILD" "$RUNNER_TEMP/Payload/StreamHub.app/Info.plist"
+          fi
           cd "$RUNNER_TEMP"
           zip -qry "$GITHUB_WORKSPACE/dist/StreamHub-iOS-unsigned.ipa" Payload/StreamHub.app
       - name: Upload IPA
@@ -179,15 +189,17 @@ jobs:
           BRANCH: ${{ github.event.pull_request.head.ref }}
           PR: ${{ github.event.pull_request.number }}
           SHA: ${{ github.event.pull_request.head.sha }}
+          RUN: ${{ github.run_number }}
+          BASE: ${{ needs.ios.outputs.version }}
         run: |
           set -euo pipefail
           TAG="streamhub-ios-test"
           gh release delete "$TAG" --yes --cleanup-tag >/dev/null 2>&1 || true
-          NOTES="$(printf 'Test build from pull request #%s (branch %s, commit %s).\n\nDirect IPA link: https://github.com/%s/releases/download/%s/StreamHub-iOS-test-unsigned.ipa\n\nNot a release: the update banner ignores it.\n' "$PR" "$BRANCH" "$SHA" "$GITHUB_REPOSITORY" "$TAG")"
+          NOTES="$(printf 'Test build from pull request #%s (branch %s, commit %s).\n\nDirect IPA link: https://github.com/%s/releases/download/%s/StreamHub-iOS-test-unsigned.ipa\n\nNot a release: the update banner offers it with Settings → Tell me about test builds on.\n\ntest-build: %s\nbase: %s\n' "$PR" "$BRANCH" "$SHA" "$GITHUB_REPOSITORY" "$TAG" "$RUN" "$BASE")"
           gh release create "$TAG" \
             dist/StreamHub-iOS-test-unsigned.ipa \
             dist/StreamHub-iOS-test-unsigned.ipa.sha256 \
-            --title "StreamHub iOS test build (PR #${PR})" \
+            --title "StreamHub iOS test build ${RUN} (PR #${PR})" \
             --notes "$NOTES" \
             --target "$SHA" \
             --prerelease
