@@ -424,6 +424,8 @@ private struct YouTubeFeedList: View {
 
     @State private var videos: [YTVideo] = []
     @State private var next: String?
+    /// Pages in a row that added no new video (Home's fresh sets can repeat): 3 ends the list.
+    @State private var stalePages = 0
     @State private var loading = false
     @State private var error: String?
     @State private var loaded = false
@@ -593,7 +595,8 @@ private struct YouTubeFeedList: View {
             var fresh = page.videos.filter { !seen.contains($0.id) }
             if filtered { fresh = YouTubeFilter.shared.quick(fresh) }
             videos += fresh
-            next = page.next
+            stalePages = (more && page.videos.allSatisfy { seen.contains($0.id) }) ? stalePages + 1 : 0
+            next = stalePages >= 3 ? nil : page.next
             loaded = true
             if !more, let name = cacheName { YouTubeFeedCache.save(name, videos) }
             // AI labels: the videos show now; ones YouTube labels as made with AI go a moment later

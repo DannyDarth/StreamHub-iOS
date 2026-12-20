@@ -411,7 +411,7 @@ final class YouTubeAPI: NSObject, WKNavigationDelegate {
       const walk = (n) => {
         if (!n || typeof n !== "object") return;
         if (n.continuationItemRenderer) {
-          const m = JSON.stringify(n.continuationItemRenderer).match(/"continuationCommand":\{"token":"([^"]+)"/);
+          const m = JSON.stringify(n.continuationItemRenderer).match(/"continuationCommand":\{[^{}]*?"token":"([^"]+)"/);
           if (m) token = m[1];
           return;
         }
@@ -660,8 +660,19 @@ final class YouTubeAPI: NSObject, WKNavigationDelegate {
     private static let homeBody = #"""
     const signedIn = Boolean(cookie("SAPISID") || cookie("__Secure-3PAPISID"));
     const r = await api("browse", token ? { continuation: token } : { browseId: "FEwhat_to_watch" }, signedIn);
-    if (r.status !== 200) return { status: r.status };
-    return { status: 200, items: { videos: collect(r.data).videos, next: nextPage(r.data) } };
+    if (r.status !== 200 && !token) return { status: r.status };
+    const videos = r.status === 200 ? collect(r.data).videos : [];
+    let next = r.status === 200 ? nextPage(r.data) : null;
+    // YouTube's next pages ran out (or that page failed): a fresh set of recommendations goes on
+    // the end, so Home keeps going (videos already shown are left out by StreamHub)
+    if (token && !next) {
+      const fresh = await api("browse", { browseId: "FEwhat_to_watch" }, signedIn);
+      if (fresh.status === 200) {
+        videos.push(...collect(fresh.data).videos);
+        next = nextPage(fresh.data);
+      }
+    }
+    return { status: 200, items: { videos, next } };
     """#
 
     /// The label is the "How this was made" section pointing at YouTube's altered or synthetic
