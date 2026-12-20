@@ -424,6 +424,8 @@ private struct YouTubeFeedList: View {
 
     @State private var videos: [YTVideo] = []
     @State private var next: String?
+    /// Pages in a row that added no new video (Home's fresh sets can repeat): 3 ends the list.
+    @State private var stalePages = 0
     @State private var loading = false
     @State private var error: String?
     @State private var loaded = false
@@ -444,7 +446,16 @@ private struct YouTubeFeedList: View {
                         ForEach(group.videos) { video in row(video) }
                     }
                 } else {
-                    ForEach(shown) { video in row(video) }
+                    ForEach(shown) { video in
+                        row(video)
+                            // the next page loads 8 videos before the end, so it's usually there
+                            // by the time you get to it
+                            .onAppear {
+                                guard loaded, !showingCached, !loading, next != nil,
+                                      let i = shown.firstIndex(of: video), i >= shown.count - 8 else { return }
+                                Task { await load(more: true) }
+                            }
+                    }
                 }
                 if let error {
                     VStack(spacing: 8) {
@@ -593,7 +604,13 @@ private struct YouTubeFeedList: View {
             var fresh = page.videos.filter { !seen.contains($0.id) }
             if filtered { fresh = YouTubeFilter.shared.quick(fresh) }
             videos += fresh
-            next = page.next
+            stalePages = (more && page.videos.allSatisfy { seen.contains($0.id) }) ? stalePages + 1 : 0
+            next = stalePages >= 3 ? nil : page.next
+            // Home never ends: past YouTube's own pages, more like videos already on it
+            if kind == .home, next == nil || fresh.isEmpty, stalePages < 8 {
+                let picked = videos.suffix(60).filter { !$0.live }.shuffled().prefix(3).map(\.id)
+                next = picked.isEmpty ? nil : "rel:" + picked.joined(separator: ",")
+            }
             loaded = true
             if !more, let name = cacheName { YouTubeFeedCache.save(name, videos) }
             // AI labels: the videos show now; ones YouTube labels as made with AI go a moment later
