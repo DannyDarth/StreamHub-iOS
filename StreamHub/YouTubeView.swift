@@ -446,7 +446,16 @@ private struct YouTubeFeedList: View {
                         ForEach(group.videos) { video in row(video) }
                     }
                 } else {
-                    ForEach(shown) { video in row(video) }
+                    ForEach(shown) { video in
+                        row(video)
+                            // the next page loads 8 videos before the end, so it's usually there
+                            // by the time you get to it
+                            .onAppear {
+                                guard loaded, !showingCached, !loading, next != nil,
+                                      let i = shown.firstIndex(of: video), i >= shown.count - 8 else { return }
+                                Task { await load(more: true) }
+                            }
+                    }
                 }
                 if let error {
                     VStack(spacing: 8) {
