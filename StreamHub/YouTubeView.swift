@@ -597,6 +597,11 @@ private struct YouTubeFeedList: View {
             videos += fresh
             stalePages = (more && page.videos.allSatisfy { seen.contains($0.id) }) ? stalePages + 1 : 0
             next = stalePages >= 3 ? nil : page.next
+            // Home never ends: past YouTube's own pages, more like videos already on it
+            if kind == .home, next == nil || fresh.isEmpty, stalePages < 8 {
+                let picked = videos.suffix(60).filter { !$0.live }.shuffled().prefix(3).map(\.id)
+                next = picked.isEmpty ? nil : "rel:" + picked.joined(separator: ",")
+            }
             loaded = true
             if !more, let name = cacheName { YouTubeFeedCache.save(name, videos) }
             // AI labels: the videos show now; ones YouTube labels as made with AI go a moment later
