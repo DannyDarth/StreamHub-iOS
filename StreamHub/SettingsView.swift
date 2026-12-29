@@ -21,6 +21,7 @@ struct SettingsView: View {
     @AppStorage("streamhub.ytComments") private var showYouTubeComments = true
     @AppStorage(YouTubeFilter.hideAIKey) private var hideAI = true
     @AppStorage(YouTubeFilter.wordsKey) private var hiddenWords = ""
+    @AppStorage(NewsFilter.key) private var hideNews = true
     @ObservedObject private var filters = YouTubeFilter.shared
     @AppStorage(Service.twitch.key) private var twitchOn = true
     @AppStorage(TwitchAdFreeResolver.hideAdsKey) private var hideTwitchAds = true
@@ -117,6 +118,8 @@ struct SettingsView: View {
             }
             Section {
                 Toggle("Hide AI-labelled videos", isOn: $hideAI)
+                Toggle("Hide news, weather and politics", isOn: $hideNews)
+                    .onChange(of: hideNews) { _ in filters.changed() }
                     .onChange(of: hideAI) { _ in filters.changed() }
                 TextField("Hide titles with: ai generated, sora", text: $hiddenWords)
                     .textInputAutocapitalization(.never)
