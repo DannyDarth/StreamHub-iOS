@@ -86,14 +86,15 @@ jobs:
           APP="$RUNNER_TEMP/StreamHubDerived/Build/Products/Release-iphoneos/StreamHub.app"
           test -s "$APP/Info.plist"
           test -s "$APP/StreamHub"
-          # StreamHub does not need protected-device permission prompts or background modes.
+          # StreamHub needs no protected-device permission prompts, and only the "fetch" background
+          # mode (update checks with Background App Refresh).
           # Fail if a future project change adds one without explicit security review.
           PLIST_JSON="$(plutil -convert json -o - "$APP/Info.plist")"
           printf '%s' "$PLIST_JSON" | python3 -c '
           import json, sys
           info = json.load(sys.stdin)
           usage = sorted(key for key in info if key.startswith("NS") and key.endswith("UsageDescription"))
-          background = info.get("UIBackgroundModes", [])
+          background = [m for m in info.get("UIBackgroundModes", []) if m != "fetch"]
           if usage or background:
               print("::error::Unexpected iOS privacy permission or background mode:", usage, background)
               sys.exit(1)
