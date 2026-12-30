@@ -272,9 +272,12 @@ jobs:
           test -s release-notes.md
           cp dist/StreamHub-iOS-unsigned.ipa "dist/StreamHub-iOS-${VERSION}-unsigned.ipa"
           (cd dist && shasum -a 256 "StreamHub-iOS-${VERSION}-unsigned.ipa" > "StreamHub-iOS-${VERSION}-unsigned.ipa.sha256")
+          # also under a name that never changes, so this link always gives the newest release:
+          # https://github.com/<repo>/releases/latest/download/StreamHub-iOS-unsigned.ipa
           gh release create "$TAG" \
             "dist/StreamHub-iOS-${VERSION}-unsigned.ipa" \
             "dist/StreamHub-iOS-${VERSION}-unsigned.ipa.sha256" \
+            "dist/StreamHub-iOS-unsigned.ipa" \
             --title "StreamHub iOS ${VERSION}" \
             --notes-file release-notes.md \
             --target "$GITHUB_SHA" \
