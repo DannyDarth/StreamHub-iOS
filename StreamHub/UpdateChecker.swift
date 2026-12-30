@@ -1,5 +1,7 @@
+import BackgroundTasks
 import Foundation
 import SwiftUI
+import UserNotifications
 
 /// Checks GitHub for a newer StreamHub iOS release. Sideloaded apps don't update by themselves, so
 /// StreamHub shows a banner with a link to the release page; installing stays a manual step
@@ -23,7 +25,12 @@ final class UpdateChecker: ObservableObject {
     private static let latestURL = URL(string: "https://api.github.com/repos/DannyDarth/StreamHub-iOS/releases/latest")!
     private static let releasesPrefix = "https://github.com/DannyDarth/StreamHub-iOS/releases/"
     private static let tagPrefix = "streamhub-ios-v"
-    private static let interval: TimeInterval = 6 * 60 * 60
+    /// Checked at most this often in the app (every launch or return after that).
+    private static let interval: TimeInterval = 30 * 60
+    /// The last version a notification was sent for (one each).
+    private static let notifiedKey = "streamhub.updateNotifiedVersion"
+    /// iOS wakes StreamHub now and then to check (Background App Refresh).
+    static let refreshID = "com.streamhub.ios.updatecheck"
 
     /// A newer release the user hasn't dismissed.
     @Published private(set) var available: Release?
@@ -54,7 +61,7 @@ final class UpdateChecker: ObservableObject {
         installedTestBuild > 0 ? "\(currentVersion) test build \(installedTestBuild)" : currentVersion
     }
 
-    /// On launch and when the app comes back: at most every 6 hours, unless `force`.
+    /// On launch and when the app comes back: at most every 30 minutes, unless `force`.
     @MainActor
     func check(force: Bool = false) async {
         guard force || Self.enabled, !checking else { return }
@@ -82,6 +89,7 @@ final class UpdateChecker: ObservableObject {
                 if force || defaults.string(forKey: Self.skippedKey) != release.version {
                     available = release
                 }
+                Self.notify(release)
                 status = "StreamHub iOS \(release.version) is available."
             } else {
                 available = nil
@@ -90,6 +98,42 @@ final class UpdateChecker: ObservableObject {
         } catch {
             status = "Couldn't check for updates: \(error.localizedDescription)"
         }
+    }
+
+    /// A notification for a new version (once each), so it's seen without opening StreamHub.
+    private static func notify(_ release: Release) {
+        let defaults = UserDefaults.standard
+        guard defaults.string(forKey: notifiedKey) != release.version else { return }
+        defaults.set(release.version, forKey: notifiedKey)
+        let content = UNMutableNotificationContent()
+        content.title = "StreamHub iOS \(release.version) is available"
+        content.body = "Open StreamHub, tap Get it → Copy the IPA link, and paste it into your signing service."
+        content.sound = .default
+        let request = UNNotificationRequest(identifier: "streamhub.update", content: content, trigger: nil)
+        UNUserNotificationCenter.current().add(request)
+    }
+
+    /// Asks once whether StreamHub may notify about updates (when update checks are on).
+    static func askForNotifications() async {
+        guard enabled else { return }
+        let center = UNUserNotificationCenter.current()
+        guard await center.notificationSettings().authorizationStatus == .notDetermined else { return }
+        _ = try? await center.requestAuthorization(options: [.alert, .sound, .badge])
+    }
+
+    /// The next background check, in a few hours (iOS decides exactly when).
+    static func scheduleRefresh() {
+        guard enabled else { return }
+        let request = BGAppRefreshTaskRequest(identifier: refreshID)
+        request.earliestBeginDate = Date(timeIntervalSinceNow: 2 * 60 * 60)
+        try? BGTaskScheduler.shared.submit(request)
+    }
+
+    /// Run by iOS in the background: check, notify if there's a new version, plan the next one.
+    @MainActor
+    func backgroundCheck() async {
+        Self.scheduleRefresh()
+        await check(force: false)
     }
 
     /// Hide the banner for this version.

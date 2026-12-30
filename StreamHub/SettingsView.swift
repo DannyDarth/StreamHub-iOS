@@ -226,7 +226,7 @@ struct SettingsView: View {
             } header: {
                 Text("Updates")
             } footer: {
-                Text("StreamHub checks GitHub for a new version and shows a banner with a download link. Install the new IPA with your signing service (Signulous, AltStore, Sideloadly…). Use the same bundle ID so it installs over this one and keeps your settings and sign-ins.\n\nTest builds: new things to try before they're released. Turn it off to stay on releases; the next release then installs over a test build.")
+                Text("StreamHub checks GitHub for a new version and shows a banner with a download link, plus a notification (also while StreamHub is closed, with Background App Refresh on). Install the new IPA with your signing service (Signulous, AltStore, Sideloadly…). Use the same bundle ID so it installs over this one and keeps your settings and sign-ins.\n\nTest builds: new things to try before they're released. Turn it off to stay on releases; the next release then installs over a test build.")
             }
         }
         .navigationTitle("Settings")
