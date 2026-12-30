@@ -89,7 +89,10 @@ final class YouTubeFilter: ObservableObject {
             if channels, let id = video.channelId, ids.contains(id) { return false }
             if channels, !video.channel.isEmpty, names.contains(video.channel.lowercased()) { return false }
             let title = video.title.lowercased()
-            return !ws.contains { title.contains($0) }
+            if ws.contains(where: { title.contains($0) }) { return false }
+            // news, weather and politics (Settings → YouTube); not on a channel's own page
+            if channels, NewsFilter.on, NewsFilter.isNews(title: video.title, channel: video.channel) { return false }
+            return true
         }
     }
 
