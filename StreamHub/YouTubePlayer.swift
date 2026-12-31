@@ -74,13 +74,19 @@ enum SponsorBlock {
 
     /// The video's segments for these categories. Fast path: SponsorBlock's hash-prefix lookup
     /// (the one its own extension uses, well cached) with a 4-second limit, then the plain lookup;
-    /// answers are remembered for 6 hours.
+    /// answers are remembered for 6 hours (a video with none: 15 minutes, segments get added after
+    /// a video is out).
     static func segments(_ id: String, categories: [String]) async -> [Segment] {
+        await lookup(id, categories: categories) ?? []
+    }
+
+    /// The same, nil when SponsorBlock didn't answer. `fresh`: asked again, not from what was kept.
+    static func lookup(_ id: String, categories: [String], fresh: Bool = false) async -> [Segment]? {
         guard !categories.isEmpty else { return [] }
         let keep = { (all: [Segment]) in
             all.filter { categories.contains($0.category) && $0.segment.count == 2 && $0.segment[1] > $0.segment[0] }
         }
-        if let all = cached(id) { return keep(all) }
+        if !fresh, let all = cached(id) { return keep(all) }
         let everyCategory = String(data: (try? JSONSerialization.data(withJSONObject: Self.categories.map(\.id))) ?? Data(),
                                    encoding: .utf8) ?? "[]"
         var found: [Segment]?
@@ -102,7 +108,7 @@ enum SponsorBlock {
                 else if status == 200 { found = try? JSONDecoder().decode([Segment].self, from: data) }
             }
         }
-        guard let all = found else { return [] }
+        guard let all = found else { return nil }
         remember(id, all)
         return keep(all)
     }
@@ -123,7 +129,8 @@ enum SponsorBlock {
     private static func cached(_ id: String) -> [Segment]? {
         guard let data = UserDefaults.standard.data(forKey: cacheKey),
               let all = try? JSONDecoder().decode([String: Cached].self, from: data),
-              let entry = all[id], Date().timeIntervalSince(entry.at) < cacheHours * 3600 else { return nil }
+              let entry = all[id],
+              Date().timeIntervalSince(entry.at) < (entry.segments.isEmpty ? 15 * 60 : cacheHours * 3600) else { return nil }
         return entry.segments
     }
 
@@ -150,6 +157,10 @@ final class YouTubeWebPlayer: NSObject, ObservableObject, WKNavigationDelegate, 
     private let video: YTVideo
     private var toastTask: Task<Void, Never>?
     private var segmentsJSON = "[]"
+    /// What SponsorBlock found for this video ("SponsorBlock: 2 segments", "none yet"…); its
+    /// button asks again.
+    @Published var sponsorStatus = "SponsorBlock: checking…"
+    @Published var sponsorChecking = true
 
     /// A segment with a Skip button showing (SponsorBlock "Show a Skip button").
     @Published var offered: (id: String, name: String)?
@@ -183,12 +194,43 @@ final class YouTubeWebPlayer: NSObject, ObservableObject, WKNavigationDelegate, 
         let actions = SponsorBlock.actions
         let categories = SponsorBlock.categories.map(\.id).filter { (actions[$0] ?? .off) != .off }
         let id = video.id, live = video.live
-        let segmentsTask = Task.detached { live ? [] : await SponsorBlock.segments(id, categories: categories) }
+        let segmentsTask = Task.detached { live ? [] : await SponsorBlock.lookup(id, categories: categories) }
         if let rules = await Self.blockList() {
             webView.configuration.userContentController.add(rules)
         }
         load()
-        sendSegments(await segmentsTask.value, actions: actions)
+        let found = await segmentsTask.value
+        sendSegments(found ?? [], actions: actions)
+        showSponsorStatus(found, categories: categories)
+        // asked again 4 minutes in (segments are often added while a new video is being watched)
+        guard !live, !categories.isEmpty else { return }
+        Task { [weak self] in
+            try? await Task.sleep(nanoseconds: 240 * 1_000_000_000)
+            await self?.refreshSegments()
+        }
+    }
+
+    /// Ask SponsorBlock again for this video's segments (not from what was kept); new ones are
+    /// skipped right away.
+    func refreshSegments() async {
+        guard !video.live, !sponsorChecking else { return }
+        let actions = SponsorBlock.actions
+        let categories = SponsorBlock.categories.map(\.id).filter { (actions[$0] ?? .off) != .off }
+        sponsorChecking = true
+        sponsorStatus = "SponsorBlock: checking…"
+        let id = video.id
+        let found = await Task.detached { await SponsorBlock.lookup(id, categories: categories, fresh: true) }.value
+        if let found { sendSegments(found, actions: actions) }
+        showSponsorStatus(found, categories: categories)
+    }
+
+    private func showSponsorStatus(_ found: [SponsorBlock.Segment]?, categories: [String]) {
+        sponsorChecking = false
+        if video.live { sponsorStatus = ""; return }
+        if categories.isEmpty { sponsorStatus = "SponsorBlock: off"; return }
+        guard let found else { sponsorStatus = "SponsorBlock: no answer"; return }
+        sponsorStatus = found.isEmpty ? "SponsorBlock: none yet"
+            : "SponsorBlock: \(found.count) segment\(found.count == 1 ? "" : "s")"
     }
 
     private func sendSegments(_ segments: [SponsorBlock.Segment], actions: [String: SponsorBlock.Action]) {
@@ -624,8 +666,7 @@ struct InlineYouTubePlayer: View {
                 Color.black.aspectRatio(16 / 9, contentMode: .fit)
             }
             HStack(spacing: 18) {
-                Label("No ads · SponsorBlock", systemImage: "checkmark.shield")
-                    .font(.caption).foregroundStyle(.green)
+                if let player = host.player { SponsorBlockButton(player: player) }
                 Spacer()
                 Button {
                     Task {
@@ -705,8 +746,7 @@ struct ExpandedYouTubePlayer: View {
                         Text(video.title).font(.headline)
                         Text([video.channel, video.views, video.published].filter { !$0.isEmpty }.joined(separator: " · "))
                             .font(.subheadline).foregroundStyle(.secondary)
-                        Label("No ads · SponsorBlock (Settings → YouTube)", systemImage: "checkmark.shield")
-                            .font(.caption).foregroundStyle(.green)
+                        SponsorBlockButton(player: player)
                     }
                     .padding(.horizontal, 16)
 
@@ -987,5 +1027,27 @@ private struct CommentComposer: View {
             self.error = "Couldn't post: \(error.localizedDescription)"
         }
         sending = false
+    }
+}
+
+/// "No ads · SponsorBlock: 2 segments": tap to ask SponsorBlock again for the video's segments.
+struct SponsorBlockButton: View {
+    @ObservedObject var player: YouTubeWebPlayer
+
+    var body: some View {
+        Button {
+            Task { await player.refreshSegments() }
+        } label: {
+            HStack(spacing: 4) {
+                Image(systemName: player.sponsorChecking ? "arrow.triangle.2.circlepath" : "checkmark.shield")
+                Text(player.sponsorStatus.isEmpty ? "No ads" : "No ads · \(player.sponsorStatus)")
+                if !player.sponsorChecking, !player.sponsorStatus.isEmpty { Image(systemName: "arrow.clockwise") }
+            }
+            .font(.caption)
+            .foregroundStyle(.green)
+        }
+        .buttonStyle(.plain)
+        .disabled(player.sponsorChecking || player.sponsorStatus.isEmpty)
+        .accessibilityLabel("\(player.sponsorStatus). Check SponsorBlock again")
     }
 }

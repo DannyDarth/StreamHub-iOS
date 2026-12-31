@@ -12,6 +12,25 @@ final class UpdateChecker: ObservableObject {
         let page: URL
         /// The IPA itself, for signing services that take a link (Signulous and others).
         let ipa: URL?
+        /// What's new in it (its release notes, without the install part).
+        var notes: String = ""
+    }
+
+    /// A release's notes without its title, install part and build lines (markdown).
+    static func whatsNew(_ body: String?) -> String {
+        guard var text = body else { return "" }
+        if let install = text.range(of: "\n## Install") { text = String(text[..<install.lowerBound]) }
+        let skip = ["# ", "Test build from", "test-build:", "base:", "Direct IPA link", "Not a release"]
+        return text.split(separator: "\n", omittingEmptySubsequences: false)
+            .filter { line in !skip.contains { line.hasPrefix($0) } }
+            .joined(separator: "\n")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    /// The first thing in the notes, in plain words (for the notification).
+    static func headline(_ notes: String) -> String? {
+        notes.split(separator: "\n").first { $0.hasPrefix("- ") }
+            .map { $0.dropFirst(2).replacingOccurrences(of: "**", with: "") }
     }
 
     static let shared = UpdateChecker()
@@ -107,7 +126,8 @@ final class UpdateChecker: ObservableObject {
         defaults.set(release.version, forKey: notifiedKey)
         let content = UNMutableNotificationContent()
         content.title = "StreamHub iOS \(release.version) is available"
-        content.body = "Open StreamHub, tap Get it → Copy the IPA link, and paste it into your signing service."
+        let how = "Open StreamHub, tap Get it → Copy the IPA link, and paste it into your signing service."
+        content.body = headline(release.notes).map { "New: \($0)\n\(how)" } ?? how
         content.sound = .default
         let request = UNNotificationRequest(identifier: "streamhub.update", content: content, trigger: nil)
         UNUserNotificationCenter.current().add(request)
@@ -187,7 +207,7 @@ final class UpdateChecker: ObservableObject {
         let ipa = release.assets?
             .first { $0.name.hasSuffix(".ipa") && $0.browser_download_url.hasPrefix(releasesPrefix + "download/") }
             .flatMap { URL(string: $0.browser_download_url) }
-        return Release(version: version, page: page, ipa: ipa)
+        return Release(version: version, page: page, ipa: ipa, notes: whatsNew(release.body))
     }
 
     /// The rolling test build prerelease (from the newest pull request build): its version, and
@@ -221,7 +241,7 @@ final class UpdateChecker: ObservableObject {
         let ipa = release.assets?
             .first { $0.name.hasSuffix(".ipa") && $0.browser_download_url.hasPrefix(releasesPrefix + "download/") }
             .flatMap { URL(string: $0.browser_download_url) }
-        return (Release(version: "\(base) test build \(run)", page: page, ipa: ipa), base, run)
+        return (Release(version: "\(base) test build \(run)", page: page, ipa: ipa, notes: whatsNew(body)), base, run)
     }
 
     /// "1.10.0" is newer than "1.9.2".
@@ -242,6 +262,7 @@ struct UpdateBanner: View {
     @ObservedObject var checker: UpdateChecker
     @Environment(\.openURL) private var openURL
     @State private var copied = false
+    @State private var showNotes = false
 
     var body: some View {
         if let release = checker.available {
@@ -251,12 +272,20 @@ struct UpdateBanner: View {
                 VStack(alignment: .leading, spacing: 2) {
                     Text("StreamHub iOS \(release.version) is available")
                         .font(.subheadline.weight(.semibold))
-                    Text(copied ? "IPA link copied: paste it into your signing service." : "Install the new IPA with your signing service.")
+                    Text(copied ? "IPA link copied: paste it into your signing service."
+                         : release.notes.isEmpty ? "Install the new IPA with your signing service." : "Tap to see what's new.")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
                 Spacer(minLength: 4)
                 Menu {
+                    if !release.notes.isEmpty {
+                        Button {
+                            showNotes = true
+                        } label: {
+                            Label("What's new", systemImage: "sparkles")
+                        }
+                    }
                     Button {
                         openURL(release.page)
                     } label: {
@@ -294,8 +323,52 @@ struct UpdateBanner: View {
             }
             .padding(12)
             .background(Color(uiColor: .secondarySystemBackground), in: RoundedRectangle(cornerRadius: 12))
+            .contentShape(Rectangle())
+            .onTapGesture { if !release.notes.isEmpty { showNotes = true } }
             .padding(.horizontal, 16)
             .padding(.top, 4)
+            .sheet(isPresented: $showNotes) {
+                ReleaseNotesView(release: release)
+            }
         }
+    }
+}
+
+/// What's new in a version: its release notes (headings, bullet points, bold).
+struct ReleaseNotesView: View {
+    let release: UpdateChecker.Release
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 8) {
+                    ForEach(Array(release.notes.split(separator: "\n").enumerated()), id: \.offset) { _, line in
+                        if line.hasPrefix("## ") {
+                            Text(line.dropFirst(3)).font(.headline).padding(.top, 8)
+                        } else if line.hasPrefix("- ") {
+                            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                                Text("•")
+                                Text(Self.inline(String(line.dropFirst(2))))
+                            }
+                        } else {
+                            Text(Self.inline(String(line)))
+                        }
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding()
+            }
+            .navigationTitle("What's new in \(release.version)")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } }
+            }
+        }
+    }
+
+    private static func inline(_ text: String) -> AttributedString {
+        (try? AttributedString(markdown: text, options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace)))
+            ?? AttributedString(text)
     }
 }

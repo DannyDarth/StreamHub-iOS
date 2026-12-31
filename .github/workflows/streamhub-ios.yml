@@ -190,13 +190,14 @@ jobs:
           BRANCH: ${{ github.event.pull_request.head.ref }}
           PR: ${{ github.event.pull_request.number }}
           SHA: ${{ github.event.pull_request.head.sha }}
+          TITLE: ${{ github.event.pull_request.title }}
           RUN: ${{ github.run_number }}
           BASE: ${{ needs.ios.outputs.version }}
         run: |
           set -euo pipefail
           TAG="streamhub-ios-test"
           gh release delete "$TAG" --yes --cleanup-tag >/dev/null 2>&1 || true
-          NOTES="$(printf 'Test build from pull request #%s (branch %s, commit %s).\n\nDirect IPA link: https://github.com/%s/releases/download/%s/StreamHub-iOS-test-unsigned.ipa\n\nNot a release: the update banner offers it with Settings → Tell me about test builds on.\n\ntest-build: %s\nbase: %s\n' "$PR" "$BRANCH" "$SHA" "$GITHUB_REPOSITORY" "$TAG" "$RUN" "$BASE")"
+          NOTES="$(printf 'Test build from pull request #%s (branch %s, commit %s).\n\n- %s\n\nDirect IPA link: https://github.com/%s/releases/download/%s/StreamHub-iOS-test-unsigned.ipa\n\nNot a release: the update banner offers it with Settings → Tell me about test builds on.\n\ntest-build: %s\nbase: %s\n' "$PR" "$BRANCH" "$SHA" "$TITLE" "$GITHUB_REPOSITORY" "$TAG" "$RUN" "$BASE")"
           gh release create "$TAG" \
             dist/StreamHub-iOS-test-unsigned.ipa \
             dist/StreamHub-iOS-test-unsigned.ipa.sha256 \
