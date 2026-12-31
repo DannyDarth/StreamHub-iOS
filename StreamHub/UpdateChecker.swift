@@ -51,6 +51,14 @@ final class UpdateChecker: ObservableObject {
     /// iOS wakes StreamHub now and then to check (Background App Refresh).
     static let refreshID = "com.streamhub.ios.updatecheck"
 
+    /// Settings → Updates → "Show what's new after an update".
+    static let whatsNewKey = "streamhub.showWhatsNew"
+    /// The version whose What's new was seen.
+    private static let whatsNewSeenKey = "streamhub.whatsNewSeen"
+
+    /// This copy, just updated: what's new in it (until it's seen).
+    @Published private(set) var installed: Release?
+
     /// A newer release the user hasn't dismissed.
     @Published private(set) var available: Release?
     /// What the last manual check found, for Settings.
@@ -117,6 +125,48 @@ final class UpdateChecker: ObservableObject {
         } catch {
             status = "Couldn't check for updates: \(error.localizedDescription)"
         }
+    }
+
+    /// After an update: this version's release notes, once (Settings → Updates).
+    func checkInstalled() async {
+        let defaults = UserDefaults.standard
+        let version = Self.displayVersion
+        guard defaults.object(forKey: Self.whatsNewKey) as? Bool ?? true,
+              defaults.string(forKey: Self.whatsNewSeenKey) != version, installed == nil else { return }
+        var found: Release?
+        if Self.installedTestBuild > 0 {
+            if let test = try? await Self.latestTest(), test.run == Self.installedTestBuild {
+                found = Release(version: version, page: test.release.page, ipa: nil, notes: test.release.notes)
+            }
+        } else if let release = try? await Self.release(tag: Self.tagPrefix + Self.currentVersion) {
+            found = release
+        }
+        if let found, !found.notes.isEmpty {
+            await MainActor.run { installed = found }
+        } else if found != nil {
+            defaults.set(version, forKey: Self.whatsNewSeenKey)
+        }
+    }
+
+    /// What's new after an update was seen (or closed).
+    func installedSeen() {
+        UserDefaults.standard.set(Self.displayVersion, forKey: Self.whatsNewSeenKey)
+        installed = nil
+    }
+
+    /// The release with this tag (a real release of this app).
+    private static func release(tag: String) async throws -> Release {
+        let url = URL(string: "https://api.github.com/repos/DannyDarth/StreamHub-iOS/releases/tags/\(tag)")!
+        var request = URLRequest(url: url, timeoutInterval: 15)
+        request.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
+        request.setValue("StreamHub-iOS/\(currentVersion)", forHTTPHeaderField: "User-Agent")
+        let (data, response) = try await URLSession.shared.data(for: request)
+        guard let http = response as? HTTPURLResponse, http.statusCode == 200,
+              http.url?.host == "api.github.com", data.count < 1_000_000 else { throw CheckError.badResponse }
+        let release = try JSONDecoder().decode(GitHubRelease.self, from: data)
+        guard release.draft != true, release.tag_name == tag, release.html_url.hasPrefix(releasesPrefix),
+              let page = URL(string: release.html_url) else { throw CheckError.badResponse }
+        return Release(version: String(tag.dropFirst(tagPrefix.count)), page: page, ipa: nil, notes: whatsNew(release.body))
     }
 
     /// A notification for a new version (once each), so it's seen without opening StreamHub.
@@ -264,8 +314,36 @@ struct UpdateBanner: View {
     @State private var copied = false
     @State private var showNotes = false
 
+    @State private var showInstalled = false
+
     var body: some View {
-        if let release = checker.available {
+        if let release = checker.installed, checker.available == nil {
+            HStack(spacing: 10) {
+                Image(systemName: "sparkles").foregroundStyle(.yellow)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Updated to \(release.version)").font(.subheadline.weight(.semibold))
+                    Text("Tap to see what's new.").font(.caption).foregroundStyle(.secondary)
+                }
+                Spacer(minLength: 4)
+                Button {
+                    checker.installedSeen()
+                } label: {
+                    Image(systemName: "xmark")
+                }
+                .buttonStyle(.plain)
+                .foregroundStyle(.secondary)
+                .accessibilityLabel("Close")
+            }
+            .padding(12)
+            .background(Color(uiColor: .secondarySystemBackground), in: RoundedRectangle(cornerRadius: 12))
+            .contentShape(Rectangle())
+            .onTapGesture { showInstalled = true }
+            .padding(.horizontal, 16)
+            .padding(.top, 4)
+            .sheet(isPresented: $showInstalled, onDismiss: { checker.installedSeen() }) {
+                ReleaseNotesView(release: release)
+            }
+        } else if let release = checker.available {
             HStack(spacing: 10) {
                 Image(systemName: "arrow.down.circle.fill")
                     .foregroundStyle(.green)

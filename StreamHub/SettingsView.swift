@@ -17,6 +17,7 @@ struct SettingsView: View {
 
     @AppStorage(UpdateChecker.enabledKey) private var checkForUpdates = true
     @AppStorage(UpdateChecker.testsKey) private var testBuilds = false
+    @AppStorage(UpdateChecker.whatsNewKey) private var showWhatsNew = true
     @ObservedObject private var updates = UpdateChecker.shared
     @AppStorage("streamhub.ytComments") private var showYouTubeComments = true
     @AppStorage(YouTubeFilter.hideAIKey) private var hideAI = true
@@ -190,6 +191,7 @@ struct SettingsView: View {
             }
             Section {
                 Toggle("Check for updates", isOn: $checkForUpdates)
+                Toggle("Show what's new after an update", isOn: $showWhatsNew)
                 Toggle("Tell me about test builds", isOn: $testBuilds)
                     .onChange(of: testBuilds) { _ in
                         Task { await updates.check(force: true) }

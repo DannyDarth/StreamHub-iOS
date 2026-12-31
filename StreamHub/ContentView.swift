@@ -94,7 +94,10 @@ struct ContentView: View {
             }
             .navigationTitle("")
             .navigationBarTitleDisplayMode(.inline)
-            .task { await updates.check() }
+            .task {
+                await updates.check()
+                await updates.checkInstalled()
+            }
             .onChange(of: scenePhase) { phase in
                 if phase == .active { Task { await updates.check() } }
             }
