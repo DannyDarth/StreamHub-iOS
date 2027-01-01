@@ -86,7 +86,21 @@ enum SponsorBlock {
         let keep = { (all: [Segment]) in
             all.filter { categories.contains($0.category) && $0.segment.count == 2 && $0.segment[1] > $0.segment[0] }
         }
-        if !fresh, let all = cached(id) { return keep(all) }
+        if !fresh {
+            if let all = cached(id) { return keep(all) }
+            // looked up ahead and still on its way: waited for 1.5 seconds, then asked again alongside it
+            if let pending = await SponsorAhead.shared.pending(id),
+               let all = await within(1.5, { await pending.value }) ?? nil {
+                return keep(all)
+            }
+        }
+        await SponsorAhead.shared.pause()
+        guard let all = await fetch(id) else { return nil }
+        return keep(all)
+    }
+
+    /// Every category's segments for the video from SponsorBlock (remembered), nil if it didn't answer.
+    static func fetch(_ id: String) async -> [Segment]? {
         let everyCategory = String(data: (try? JSONSerialization.data(withJSONObject: Self.categories.map(\.id))) ?? Data(),
                                    encoding: .utf8) ?? "[]"
         var found: [Segment]?
@@ -110,14 +124,36 @@ enum SponsorBlock {
         }
         guard let all = found else { return nil }
         remember(id, all)
-        return keep(all)
+        return all
     }
 
+    /// The answer within `seconds` in all (reading it too: a slow answer trickling in isn't waited for).
     private static func get(_ url: URL, seconds: Double) async -> (Data, Int)? {
-        guard let (data, response) = try? await URLSession.shared.data(for: URLRequest(url: url, timeoutInterval: seconds)),
-              data.count < 2_000_000 else { return nil }
-        return (data, (response as? HTTPURLResponse)?.statusCode ?? 0)
+        await within(seconds) {
+            guard let (data, response) = try? await URLSession.shared.data(for: URLRequest(url: url, timeoutInterval: seconds)),
+                  data.count < 2_000_000 else { return nil }
+            return (data, (response as? HTTPURLResponse)?.statusCode ?? 0)
+        } ?? nil
     }
+
+    /// The work's result, or nil after `seconds` (the work is cancelled).
+    static func within<T: Sendable>(_ seconds: Double, _ work: @escaping @Sendable () async -> T) async -> T? {
+        await withTaskGroup(of: T?.self) { group in
+            group.addTask { await work() }
+            group.addTask {
+                try? await Task.sleep(nanoseconds: UInt64(seconds * 1_000_000_000))
+                return nil
+            }
+            let first = await group.next() ?? nil
+            group.cancelAll()
+            return first
+        }
+    }
+
+    /// Kept fresh for this video already (looked up ahead, or opened before).
+    static func has(_ id: String) -> Bool { cached(id) != nil }
+
+    private static let cacheLock = NSLock()
 
     private static func sha256Prefix(_ id: String) -> String? {
         let digest = SHA256.hash(data: Data(id.utf8))
@@ -135,6 +171,8 @@ enum SponsorBlock {
     }
 
     private static func remember(_ id: String, _ segments: [Segment]) {
+        cacheLock.lock()
+        defer { cacheLock.unlock() }
         var all = (UserDefaults.standard.data(forKey: cacheKey))
             .flatMap { try? JSONDecoder().decode([String: Cached].self, from: $0) } ?? [:]
         all = all.filter { Date().timeIntervalSince($0.value.at) < cacheHours * 3600 }
@@ -1099,5 +1137,62 @@ struct SponsorBlockButton: View {
         .buttonStyle(.plain)
         .disabled(player.sponsorChecking || player.sponsorStatus.isEmpty)
         .accessibilityLabel("\(player.sponsorStatus). Check SponsorBlock again")
+    }
+}
+
+/// SponsorBlock looked up ahead: videos as they show in a list (Settings → YouTube → "Look up
+/// SponsorBlock for videos on screen"), 2 at a time, newest first, so a video's segments are already
+/// there when it's opened. Waits a few seconds while a video is opened, so its own lookup goes first.
+actor SponsorAhead {
+    static let shared = SponsorAhead()
+    static let key = "streamhub.sbAhead"
+
+    private var queue: [String] = []
+    private var running: [String: Task<[SponsorBlock.Segment]?, Never>] = [:]
+    private var pausedUntil = Date.distantPast
+
+    /// A video came on screen.
+    nonisolated func ahead(_ id: String) {
+        guard UserDefaults.standard.object(forKey: Self.key) as? Bool ?? true else { return }
+        let actions = SponsorBlock.actions
+        guard SponsorBlock.categories.contains(where: { (actions[$0.id] ?? .off) != .off }) else { return }
+        Task { await add(id) }
+    }
+
+    /// A lookup for this video on its way.
+    func pending(_ id: String) -> Task<[SponsorBlock.Segment]?, Never>? { running[id] }
+
+    /// A video is being opened.
+    func pause() {
+        pausedUntil = Date().addingTimeInterval(5)
+        Task {
+            try? await Task.sleep(nanoseconds: 5_100_000_000)
+            pump()
+        }
+    }
+
+    private func add(_ id: String) {
+        guard running[id] == nil, !queue.contains(id), !SponsorBlock.has(id) else { return }
+        queue.insert(id, at: 0)
+        if queue.count > 40 { queue.removeLast(queue.count - 40) }
+        pump()
+    }
+
+    private func pump() {
+        guard Date() >= pausedUntil else { return }
+        while running.count < 2, !queue.isEmpty {
+            let id = queue.removeFirst()
+            if SponsorBlock.has(id) { continue }
+            running[id] = Task.detached { await SponsorBlock.fetch(id) }
+            Task {
+                _ = await running[id]?.value
+                finished(id)
+            }
+        }
+    }
+
+    private func finished(_ id: String) {
+        running[id] = nil
+        pump()
     }
 }
