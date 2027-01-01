@@ -17,6 +17,7 @@ struct SettingsView: View {
 
     @AppStorage(UpdateChecker.enabledKey) private var checkForUpdates = true
     @AppStorage(UpdateChecker.testsKey) private var testBuilds = false
+    @AppStorage(YouTubeWebPlayer.unstickKey) private var ytUnstick = true
     @AppStorage(UpdateChecker.whatsNewKey) private var showWhatsNew = true
     @ObservedObject private var updates = UpdateChecker.shared
     @AppStorage("streamhub.ytComments") private var showYouTubeComments = true
@@ -112,10 +113,11 @@ struct SettingsView: View {
             if youtubeOn {
             Section {
                 Toggle("Show comments", isOn: $showYouTubeComments)
+                Toggle("Reload videos YouTube holds back", isOn: $ytUnstick)
             } header: {
                 Text("YouTube")
             } footer: {
-                Text("A video's comments show under the bigger player (the speech-bubble button under a playing video opens it).")
+                Text("A video's comments show under the bigger player (the speech-bubble button under a playing video opens it).\n\nReload: YouTube sometimes keeps a video on a black screen for about the length of the ad it meant to show. If a video hasn't started after 8 seconds, StreamHub reloads it once with the ad covered, muted and sped through.")
             }
             Section {
                 Toggle("Hide AI-labelled videos", isOn: $hideAI)

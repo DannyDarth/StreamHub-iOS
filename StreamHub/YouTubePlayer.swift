@@ -155,6 +155,11 @@ final class YouTubeWebPlayer: NSObject, ObservableObject, WKNavigationDelegate, 
     @Published var failed: String?
     let webView: WKWebView
     private let video: YTVideo
+    private let shorts: Bool
+    /// Reloaded once already (YouTube held the video on a black screen).
+    private var reloaded = false
+    /// Settings → YouTube → "Reload videos YouTube holds back".
+    static let unstickKey = "streamhub.ytUnstick"
     private var toastTask: Task<Void, Never>?
     private var segmentsJSON = "[]"
     /// What SponsorBlock found for this video ("SponsorBlock: 2 segments", "none yet"…); its
@@ -169,6 +174,7 @@ final class YouTubeWebPlayer: NSObject, ObservableObject, WKNavigationDelegate, 
     /// sound set by StreamHub's button, with YouTube's own unmute button hidden).
     init(video: YTVideo, shorts: Bool = false) {
         self.video = video
+        self.shorts = shorts
         let configuration = WKWebViewConfiguration()
         configuration.websiteDataStore = .default()
         configuration.allowsInlineMediaPlayback = true
@@ -199,6 +205,7 @@ final class YouTubeWebPlayer: NSObject, ObservableObject, WKNavigationDelegate, 
             webView.configuration.userContentController.add(rules)
         }
         load()
+        watchForHold()
         let found = await segmentsTask.value
         sendSegments(found ?? [], actions: actions)
         showSponsorStatus(found, categories: categories)
@@ -208,6 +215,46 @@ final class YouTubeWebPlayer: NSObject, ObservableObject, WKNavigationDelegate, 
             try? await Task.sleep(nanoseconds: 240 * 1_000_000_000)
             await self?.refreshSegments()
         }
+    }
+
+    /// YouTube sometimes holds a video on a black screen for about the length of the ad it meant to
+    /// show (when its ads were taken out). If the video hasn't started 8 seconds after the page is
+    /// ready, it's reloaded once with YouTube's ad left in: the ad then plays covered, muted and
+    /// sped through (a second or two), and the video starts.
+    private func watchForHold() {
+        guard !shorts, !video.live, UserDefaults.standard.object(forKey: Self.unstickKey) as? Bool ?? true else { return }
+        Task { [weak self] in
+            var readyFor = 0
+            for _ in 0..<30 {
+                try? await Task.sleep(nanoseconds: 1_000_000_000)
+                guard let self, !self.reloaded, self.failed == nil else { return }
+                let script = """
+                (() => {
+                  const v = document.querySelector("video");
+                  const p = document.querySelector(".html5-video-player");
+                  const ad = !!(p && (p.classList.contains("ad-showing") || p.classList.contains("ad-interrupting")));
+                  if (ad || (v && v.currentTime > 0.3)) return "playing";
+                  return document.readyState === "complete" ? "waiting" : "loading";
+                })()
+                """
+                let state = (try? await self.webView.evaluateJavaScript(script)) as? String
+                if state == "playing" { return }
+                if state == "waiting" { readyFor += 1 }
+                if readyFor >= 8 {
+                    self.reloadWithAds()
+                    return
+                }
+            }
+        }
+    }
+
+    private func reloadWithAds() {
+        reloaded = true
+        webView.configuration.userContentController.addUserScript(
+            WKUserScript(source: "window.__streamhubNoPrune = true;", injectionTime: .atDocumentStart, forMainFrameOnly: false))
+        show("YouTube held the video: reloading it")
+        load()
+        webView.evaluateJavaScript("window.__streamhubSegments = \(segmentsJSON);", completionHandler: nil)
     }
 
     /// Ask SponsorBlock again for this video's segments (not from what was kept); new ones are
@@ -491,13 +538,16 @@ final class YouTubeWebPlayer: NSObject, ObservableObject, WKNavigationDelegate, 
         return o;
       };
       const parse = JSON.parse;
-      JSON.parse = function () { return prune(parse.apply(this, arguments)); };
+      // (not after StreamHub reloaded a video YouTube held on a black screen: then the ad plays,
+      //  covered, muted and sped through, see 2.)
+      const keep = () => window.__streamhubNoPrune === true;
+      JSON.parse = function () { const v = parse.apply(this, arguments); return keep() ? v : prune(v); };
       const json = Response.prototype.json;
-      Response.prototype.json = function () { return json.apply(this, arguments).then((v) => prune(v)); };
+      Response.prototype.json = function () { return json.apply(this, arguments).then((v) => (keep() ? v : prune(v))); };
       for (const name of ["ytInitialPlayerResponse"]) {
         let value;
         try {
-          Object.defineProperty(window, name, { configurable: true, get: () => value, set: (v) => { value = prune(v); } });
+          Object.defineProperty(window, name, { configurable: true, get: () => value, set: (v) => { value = keep() ? v : prune(v); } });
         } catch (e) {}
       }
       // 2. if YouTube still starts an ad: StreamHub covers the player, and the ad is muted and skipped
