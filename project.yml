@@ -8,8 +8,8 @@ settings:
     SWIFT_VERSION: "5.0"
     # the app's version (the share extension's too): a version without a
     # "streamhub-ios-v<version>" release is published as one
-    MARKETING_VERSION: "1.9.5"
-    CURRENT_PROJECT_VERSION: "195"
+    MARKETING_VERSION: "1.9.6"
+    CURRENT_PROJECT_VERSION: "196"
 targets:
   StreamHub:
     type: application
@@ -30,6 +30,9 @@ targets:
         CFBundleURLTypes:
           - CFBundleURLName: com.streamhub.ios.links
             CFBundleURLSchemes: [streamhub]
+        # update checks in the background, with a notification when one is out
+        UIBackgroundModes: [fetch]
+        BGTaskSchedulerPermittedIdentifiers: [com.streamhub.ios.updatecheck]
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.streamhub.ios

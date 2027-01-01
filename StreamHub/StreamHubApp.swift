@@ -44,12 +44,20 @@ struct StreamHubApp: App {
                 signInsRestored = true
                 // YouTube's connection and the Home list get ready while you look around
                 if Service.youtube.isOn { Task { await YouTubeFeedCache.prefetch() } }
+                // a notification when an update is out (asked once), also while StreamHub is closed
+                await UpdateChecker.askForNotifications()
+                UpdateChecker.scheduleRefresh()
             }
         }
         .onChange(of: scenePhase) { phase in
             if phase != .active, signInsRestored {
                 Task { await SignInVault.save() }
             }
+            if phase == .background { UpdateChecker.scheduleRefresh() }
+        }
+        // iOS wakes StreamHub now and then to look for an update (Background App Refresh)
+        .backgroundTask(.appRefresh(UpdateChecker.refreshID)) {
+            await UpdateChecker.shared.backgroundCheck()
         }
     }
 }

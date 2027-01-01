@@ -17,10 +17,13 @@ struct SettingsView: View {
 
     @AppStorage(UpdateChecker.enabledKey) private var checkForUpdates = true
     @AppStorage(UpdateChecker.testsKey) private var testBuilds = false
+    @AppStorage(YouTubeWebPlayer.unstickKey) private var ytUnstick = true
+    @AppStorage(UpdateChecker.whatsNewKey) private var showWhatsNew = true
     @ObservedObject private var updates = UpdateChecker.shared
     @AppStorage("streamhub.ytComments") private var showYouTubeComments = true
     @AppStorage(YouTubeFilter.hideAIKey) private var hideAI = true
     @AppStorage(YouTubeFilter.wordsKey) private var hiddenWords = ""
+    @AppStorage(NewsFilter.key) private var hideNews = true
     @ObservedObject private var filters = YouTubeFilter.shared
     @AppStorage(Service.twitch.key) private var twitchOn = true
     @AppStorage(TwitchAdFreeResolver.hideAdsKey) private var hideTwitchAds = true
@@ -110,13 +113,16 @@ struct SettingsView: View {
             if youtubeOn {
             Section {
                 Toggle("Show comments", isOn: $showYouTubeComments)
+                Toggle("Reload videos YouTube holds back", isOn: $ytUnstick)
             } header: {
                 Text("YouTube")
             } footer: {
-                Text("A video's comments show under the bigger player (the speech-bubble button under a playing video opens it).")
+                Text("A video's comments show under the bigger player (the speech-bubble button under a playing video opens it).\n\nReload: YouTube sometimes keeps a video on a black screen for about the length of the ad it meant to show. If a video hasn't started after 8 seconds, StreamHub reloads it once with the ad covered, muted and sped through.")
             }
             Section {
                 Toggle("Hide AI-labelled videos", isOn: $hideAI)
+                Toggle("Hide news, weather and politics", isOn: $hideNews)
+                    .onChange(of: hideNews) { _ in filters.changed() }
                     .onChange(of: hideAI) { _ in filters.changed() }
                 TextField("Hide titles with: ai generated, sora", text: $hiddenWords)
                     .textInputAutocapitalization(.never)
@@ -187,6 +193,7 @@ struct SettingsView: View {
             }
             Section {
                 Toggle("Check for updates", isOn: $checkForUpdates)
+                Toggle("Show what's new after an update", isOn: $showWhatsNew)
                 Toggle("Tell me about test builds", isOn: $testBuilds)
                     .onChange(of: testBuilds) { _ in
                         Task { await updates.check(force: true) }
@@ -226,7 +233,7 @@ struct SettingsView: View {
             } header: {
                 Text("Updates")
             } footer: {
-                Text("StreamHub checks GitHub for a new version and shows a banner with a download link. Install the new IPA with your signing service (Signulous, AltStore, Sideloadly…). Use the same bundle ID so it installs over this one and keeps your settings and sign-ins.\n\nTest builds: new things to try before they're released. Turn it off to stay on releases; the next release then installs over a test build.")
+                Text("StreamHub checks GitHub for a new version and shows a banner with a download link, plus a notification (also while StreamHub is closed, with Background App Refresh on). Install the new IPA with your signing service (Signulous, AltStore, Sideloadly…). Use the same bundle ID so it installs over this one and keeps your settings and sign-ins.\n\nTest builds: new things to try before they're released. Turn it off to stay on releases; the next release then installs over a test build.")
             }
         }
         .navigationTitle("Settings")

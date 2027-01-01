@@ -74,13 +74,19 @@ enum SponsorBlock {
 
     /// The video's segments for these categories. Fast path: SponsorBlock's hash-prefix lookup
     /// (the one its own extension uses, well cached) with a 4-second limit, then the plain lookup;
-    /// answers are remembered for 6 hours.
+    /// answers are remembered for 6 hours (a video with none: 15 minutes, segments get added after
+    /// a video is out).
     static func segments(_ id: String, categories: [String]) async -> [Segment] {
+        await lookup(id, categories: categories) ?? []
+    }
+
+    /// The same, nil when SponsorBlock didn't answer. `fresh`: asked again, not from what was kept.
+    static func lookup(_ id: String, categories: [String], fresh: Bool = false) async -> [Segment]? {
         guard !categories.isEmpty else { return [] }
         let keep = { (all: [Segment]) in
             all.filter { categories.contains($0.category) && $0.segment.count == 2 && $0.segment[1] > $0.segment[0] }
         }
-        if let all = cached(id) { return keep(all) }
+        if !fresh, let all = cached(id) { return keep(all) }
         let everyCategory = String(data: (try? JSONSerialization.data(withJSONObject: Self.categories.map(\.id))) ?? Data(),
                                    encoding: .utf8) ?? "[]"
         var found: [Segment]?
@@ -102,7 +108,7 @@ enum SponsorBlock {
                 else if status == 200 { found = try? JSONDecoder().decode([Segment].self, from: data) }
             }
         }
-        guard let all = found else { return [] }
+        guard let all = found else { return nil }
         remember(id, all)
         return keep(all)
     }
@@ -123,7 +129,8 @@ enum SponsorBlock {
     private static func cached(_ id: String) -> [Segment]? {
         guard let data = UserDefaults.standard.data(forKey: cacheKey),
               let all = try? JSONDecoder().decode([String: Cached].self, from: data),
-              let entry = all[id], Date().timeIntervalSince(entry.at) < cacheHours * 3600 else { return nil }
+              let entry = all[id],
+              Date().timeIntervalSince(entry.at) < (entry.segments.isEmpty ? 15 * 60 : cacheHours * 3600) else { return nil }
         return entry.segments
     }
 
@@ -148,8 +155,17 @@ final class YouTubeWebPlayer: NSObject, ObservableObject, WKNavigationDelegate, 
     @Published var failed: String?
     let webView: WKWebView
     private let video: YTVideo
+    private let shorts: Bool
+    /// Reloaded once already (YouTube held the video on a black screen).
+    private var reloaded = false
+    /// Settings → YouTube → "Reload videos YouTube holds back".
+    static let unstickKey = "streamhub.ytUnstick"
     private var toastTask: Task<Void, Never>?
     private var segmentsJSON = "[]"
+    /// What SponsorBlock found for this video ("SponsorBlock: 2 segments", "none yet"…); its
+    /// button asks again.
+    @Published var sponsorStatus = "SponsorBlock: checking…"
+    @Published var sponsorChecking = true
 
     /// A segment with a Skip button showing (SponsorBlock "Show a Skip button").
     @Published var offered: (id: String, name: String)?
@@ -158,6 +174,7 @@ final class YouTubeWebPlayer: NSObject, ObservableObject, WKNavigationDelegate, 
     /// sound set by StreamHub's button, with YouTube's own unmute button hidden).
     init(video: YTVideo, shorts: Bool = false) {
         self.video = video
+        self.shorts = shorts
         let configuration = WKWebViewConfiguration()
         configuration.websiteDataStore = .default()
         configuration.allowsInlineMediaPlayback = true
@@ -183,12 +200,84 @@ final class YouTubeWebPlayer: NSObject, ObservableObject, WKNavigationDelegate, 
         let actions = SponsorBlock.actions
         let categories = SponsorBlock.categories.map(\.id).filter { (actions[$0] ?? .off) != .off }
         let id = video.id, live = video.live
-        let segmentsTask = Task.detached { live ? [] : await SponsorBlock.segments(id, categories: categories) }
+        let segmentsTask = Task.detached { live ? [] : await SponsorBlock.lookup(id, categories: categories) }
         if let rules = await Self.blockList() {
             webView.configuration.userContentController.add(rules)
         }
         load()
-        sendSegments(await segmentsTask.value, actions: actions)
+        watchForHold()
+        let found = await segmentsTask.value
+        sendSegments(found ?? [], actions: actions)
+        showSponsorStatus(found, categories: categories)
+        // asked again 4 minutes in (segments are often added while a new video is being watched)
+        guard !live, !categories.isEmpty else { return }
+        Task { [weak self] in
+            try? await Task.sleep(nanoseconds: 240 * 1_000_000_000)
+            await self?.refreshSegments()
+        }
+    }
+
+    /// YouTube sometimes holds a video on a black screen for about the length of the ad it meant to
+    /// show (when its ads were taken out). If the video hasn't started 8 seconds after the page is
+    /// ready, it's reloaded once with YouTube's ad left in: the ad then plays covered, muted and
+    /// sped through (a second or two), and the video starts.
+    private func watchForHold() {
+        guard !shorts, !video.live, UserDefaults.standard.object(forKey: Self.unstickKey) as? Bool ?? true else { return }
+        Task { [weak self] in
+            var readyFor = 0
+            for _ in 0..<30 {
+                try? await Task.sleep(nanoseconds: 1_000_000_000)
+                guard let self, !self.reloaded, self.failed == nil else { return }
+                let script = """
+                (() => {
+                  const v = document.querySelector("video");
+                  const p = document.querySelector(".html5-video-player");
+                  const ad = !!(p && (p.classList.contains("ad-showing") || p.classList.contains("ad-interrupting")));
+                  if (ad || (v && v.currentTime > 0.3)) return "playing";
+                  return document.readyState === "complete" ? "waiting" : "loading";
+                })()
+                """
+                let state = (try? await self.webView.evaluateJavaScript(script)) as? String
+                if state == "playing" { return }
+                if state == "waiting" { readyFor += 1 }
+                if readyFor >= 8 {
+                    self.reloadWithAds()
+                    return
+                }
+            }
+        }
+    }
+
+    private func reloadWithAds() {
+        reloaded = true
+        webView.configuration.userContentController.addUserScript(
+            WKUserScript(source: "window.__streamhubNoPrune = true;", injectionTime: .atDocumentStart, forMainFrameOnly: false))
+        show("YouTube held the video: reloading it")
+        load()
+        webView.evaluateJavaScript("window.__streamhubSegments = \(segmentsJSON);", completionHandler: nil)
+    }
+
+    /// Ask SponsorBlock again for this video's segments (not from what was kept); new ones are
+    /// skipped right away.
+    func refreshSegments() async {
+        guard !video.live, !sponsorChecking else { return }
+        let actions = SponsorBlock.actions
+        let categories = SponsorBlock.categories.map(\.id).filter { (actions[$0] ?? .off) != .off }
+        sponsorChecking = true
+        sponsorStatus = "SponsorBlock: checking…"
+        let id = video.id
+        let found = await Task.detached { await SponsorBlock.lookup(id, categories: categories, fresh: true) }.value
+        if let found { sendSegments(found, actions: actions) }
+        showSponsorStatus(found, categories: categories)
+    }
+
+    private func showSponsorStatus(_ found: [SponsorBlock.Segment]?, categories: [String]) {
+        sponsorChecking = false
+        if video.live { sponsorStatus = ""; return }
+        if categories.isEmpty { sponsorStatus = "SponsorBlock: off"; return }
+        guard let found else { sponsorStatus = "SponsorBlock: no answer"; return }
+        sponsorStatus = found.isEmpty ? "SponsorBlock: none yet"
+            : "SponsorBlock: \(found.count) segment\(found.count == 1 ? "" : "s")"
     }
 
     private func sendSegments(_ segments: [SponsorBlock.Segment], actions: [String: SponsorBlock.Action]) {
@@ -449,13 +538,16 @@ final class YouTubeWebPlayer: NSObject, ObservableObject, WKNavigationDelegate, 
         return o;
       };
       const parse = JSON.parse;
-      JSON.parse = function () { return prune(parse.apply(this, arguments)); };
+      // (not after StreamHub reloaded a video YouTube held on a black screen: then the ad plays,
+      //  covered, muted and sped through, see 2.)
+      const keep = () => window.__streamhubNoPrune === true;
+      JSON.parse = function () { const v = parse.apply(this, arguments); return keep() ? v : prune(v); };
       const json = Response.prototype.json;
-      Response.prototype.json = function () { return json.apply(this, arguments).then((v) => prune(v)); };
+      Response.prototype.json = function () { return json.apply(this, arguments).then((v) => (keep() ? v : prune(v))); };
       for (const name of ["ytInitialPlayerResponse"]) {
         let value;
         try {
-          Object.defineProperty(window, name, { configurable: true, get: () => value, set: (v) => { value = prune(v); } });
+          Object.defineProperty(window, name, { configurable: true, get: () => value, set: (v) => { value = keep() ? v : prune(v); } });
         } catch (e) {}
       }
       // 2. if YouTube still starts an ad: StreamHub covers the player, and the ad is muted and skipped
@@ -624,8 +716,7 @@ struct InlineYouTubePlayer: View {
                 Color.black.aspectRatio(16 / 9, contentMode: .fit)
             }
             HStack(spacing: 18) {
-                Label("No ads · SponsorBlock", systemImage: "checkmark.shield")
-                    .font(.caption).foregroundStyle(.green)
+                if let player = host.player { SponsorBlockButton(player: player) }
                 Spacer()
                 Button {
                     Task {
@@ -705,8 +796,7 @@ struct ExpandedYouTubePlayer: View {
                         Text(video.title).font(.headline)
                         Text([video.channel, video.views, video.published].filter { !$0.isEmpty }.joined(separator: " · "))
                             .font(.subheadline).foregroundStyle(.secondary)
-                        Label("No ads · SponsorBlock (Settings → YouTube)", systemImage: "checkmark.shield")
-                            .font(.caption).foregroundStyle(.green)
+                        SponsorBlockButton(player: player)
                     }
                     .padding(.horizontal, 16)
 
@@ -987,5 +1077,27 @@ private struct CommentComposer: View {
             self.error = "Couldn't post: \(error.localizedDescription)"
         }
         sending = false
+    }
+}
+
+/// "No ads · SponsorBlock: 2 segments": tap to ask SponsorBlock again for the video's segments.
+struct SponsorBlockButton: View {
+    @ObservedObject var player: YouTubeWebPlayer
+
+    var body: some View {
+        Button {
+            Task { await player.refreshSegments() }
+        } label: {
+            HStack(spacing: 4) {
+                Image(systemName: player.sponsorChecking ? "arrow.triangle.2.circlepath" : "checkmark.shield")
+                Text(player.sponsorStatus.isEmpty ? "No ads" : "No ads · \(player.sponsorStatus)")
+                if !player.sponsorChecking, !player.sponsorStatus.isEmpty { Image(systemName: "arrow.clockwise") }
+            }
+            .font(.caption)
+            .foregroundStyle(.green)
+        }
+        .buttonStyle(.plain)
+        .disabled(player.sponsorChecking || player.sponsorStatus.isEmpty)
+        .accessibilityLabel("\(player.sponsorStatus). Check SponsorBlock again")
     }
 }
