@@ -86,7 +86,21 @@ enum SponsorBlock {
         let keep = { (all: [Segment]) in
             all.filter { categories.contains($0.category) && $0.segment.count == 2 && $0.segment[1] > $0.segment[0] }
         }
-        if !fresh, let all = cached(id) { return keep(all) }
+        if !fresh {
+            if let all = cached(id) { return keep(all) }
+            // looked up ahead and still on its way: waited for 1.5 seconds, then asked again alongside it
+            if let pending = await SponsorAhead.shared.pending(id),
+               let all = await within(1.5, { await pending.value }) ?? nil {
+                return keep(all)
+            }
+        }
+        await SponsorAhead.shared.pause()
+        guard let all = await fetch(id) else { return nil }
+        return keep(all)
+    }
+
+    /// Every category's segments for the video from SponsorBlock (remembered), nil if it didn't answer.
+    static func fetch(_ id: String) async -> [Segment]? {
         let everyCategory = String(data: (try? JSONSerialization.data(withJSONObject: Self.categories.map(\.id))) ?? Data(),
                                    encoding: .utf8) ?? "[]"
         var found: [Segment]?
@@ -110,14 +124,36 @@ enum SponsorBlock {
         }
         guard let all = found else { return nil }
         remember(id, all)
-        return keep(all)
+        return all
     }
 
+    /// The answer within `seconds` in all (reading it too: a slow answer trickling in isn't waited for).
     private static func get(_ url: URL, seconds: Double) async -> (Data, Int)? {
-        guard let (data, response) = try? await URLSession.shared.data(for: URLRequest(url: url, timeoutInterval: seconds)),
-              data.count < 2_000_000 else { return nil }
-        return (data, (response as? HTTPURLResponse)?.statusCode ?? 0)
+        await within(seconds) {
+            guard let (data, response) = try? await URLSession.shared.data(for: URLRequest(url: url, timeoutInterval: seconds)),
+                  data.count < 2_000_000 else { return nil }
+            return (data, (response as? HTTPURLResponse)?.statusCode ?? 0)
+        } ?? nil
     }
+
+    /// The work's result, or nil after `seconds` (the work is cancelled).
+    static func within<T: Sendable>(_ seconds: Double, _ work: @escaping @Sendable () async -> T) async -> T? {
+        await withTaskGroup(of: T?.self) { group in
+            group.addTask { await work() }
+            group.addTask {
+                try? await Task.sleep(nanoseconds: UInt64(seconds * 1_000_000_000))
+                return nil
+            }
+            let first = await group.next() ?? nil
+            group.cancelAll()
+            return first
+        }
+    }
+
+    /// Kept fresh for this video already (looked up ahead, or opened before).
+    static func has(_ id: String) -> Bool { cached(id) != nil }
+
+    private static let cacheLock = NSLock()
 
     private static func sha256Prefix(_ id: String) -> String? {
         let digest = SHA256.hash(data: Data(id.utf8))
@@ -135,6 +171,8 @@ enum SponsorBlock {
     }
 
     private static func remember(_ id: String, _ segments: [Segment]) {
+        cacheLock.lock()
+        defer { cacheLock.unlock() }
         var all = (UserDefaults.standard.data(forKey: cacheKey))
             .flatMap { try? JSONDecoder().decode([String: Cached].self, from: $0) } ?? [:]
         all = all.filter { Date().timeIntervalSince($0.value.at) < cacheHours * 3600 }
@@ -172,9 +210,14 @@ final class YouTubeWebPlayer: NSObject, ObservableObject, WKNavigationDelegate, 
 
     /// `shorts`: a Short in the Shorts tab (loops; held paused and muted until it's on screen;
     /// sound set by StreamHub's button, with YouTube's own unmute button hidden).
-    init(video: YTVideo, shorts: Bool = false) {
+    /// Started again after YouTube held it (0: the first start).
+    let attempt: Int
+
+    init(video: YTVideo, shorts: Bool = false, attempt: Int = 0) {
         self.video = video
         self.shorts = shorts
+        self.attempt = attempt
+        self.reloaded = attempt >= 2
         let configuration = WKWebViewConfiguration()
         configuration.websiteDataStore = .default()
         configuration.allowsInlineMediaPlayback = true
@@ -192,6 +235,12 @@ final class YouTubeWebPlayer: NSObject, ObservableObject, WKNavigationDelegate, 
         webView.navigationDelegate = self
         webView.isOpaque = false
         webView.backgroundColor = .black
+        // the player fills the view exactly: no room kept for the screen's edges (it pushed the
+        // picture down, under StreamHub's bar) and no scrolling
+        webView.scrollView.contentInsetAdjustmentBehavior = .never
+        webView.scrollView.contentInset = .zero
+        webView.scrollView.isScrollEnabled = false
+        webView.scrollView.bounces = false
         if #available(iOS 16.4, *) { webView.isInspectable = false }
     }
 
@@ -204,7 +253,18 @@ final class YouTubeWebPlayer: NSObject, ObservableObject, WKNavigationDelegate, 
         if let rules = await Self.blockList() {
             webView.configuration.userContentController.add(rules)
         }
-        load()
+        // segments already kept (looked up ahead): a skip right at the start becomes the video's
+        // start time, as a jump before anything has loaded can leave the video black and silent
+        var startAt = 0.0
+        if !live, SponsorBlock.has(id), let kept = await segmentsTask.value {
+            for s in kept.sorted(by: { $0.segment[0] < $1.segment[0] })
+            where actions[s.category] == .skip && s.segment[0] <= startAt + 1 {
+                startAt = max(startAt, s.segment[1])
+            }
+            if startAt > 0 { show("Skipped \(SponsorBlock.names[kept.first?.category ?? ""] ?? "segment")") }
+        }
+        load(at: startAt)
+        if attempt > 0 { show("YouTube held the video: starting it again") }
         watchForHold()
         let found = await segmentsTask.value
         sendSegments(found ?? [], actions: actions)
@@ -218,7 +278,7 @@ final class YouTubeWebPlayer: NSObject, ObservableObject, WKNavigationDelegate, 
     }
 
     /// YouTube sometimes holds a video on a black screen for about the length of the ad it meant to
-    /// show (when its ads were taken out). If the video hasn't started 8 seconds after the page is
+    /// show (when its ads were taken out). If the video hasn't started 5 seconds after the page is
     /// ready, it's reloaded once with YouTube's ad left in: the ad then plays covered, muted and
     /// sped through (a second or two), and the video starts.
     private func watchForHold() {
@@ -233,14 +293,19 @@ final class YouTubeWebPlayer: NSObject, ObservableObject, WKNavigationDelegate, 
                   const v = document.querySelector("video");
                   const p = document.querySelector(".html5-video-player");
                   const ad = !!(p && (p.classList.contains("ad-showing") || p.classList.contains("ad-interrupting")));
-                  if (ad || (v && v.currentTime > 0.3)) return "playing";
-                  return document.readyState === "complete" ? "waiting" : "loading";
+                  if (ad) return "playing";
+                  if (document.readyState !== "complete") return "loading";
+                  // playing: the picture is there and the time moves (a stalled video can show a time)
+                  const t = v ? v.currentTime : -1;
+                  const moving = v && v.readyState >= 3 && !v.paused && t > (window.__streamhubLastT ?? -1) + 0.2;
+                  window.__streamhubLastT = t;
+                  return moving ? "playing" : "waiting";
                 })()
                 """
                 let state = (try? await self.webView.evaluateJavaScript(script)) as? String
                 if state == "playing" { return }
                 if state == "waiting" { readyFor += 1 }
-                if readyFor >= 8 {
+                if readyFor >= 5 {
                     self.reloadWithAds()
                     return
                 }
@@ -248,13 +313,11 @@ final class YouTubeWebPlayer: NSObject, ObservableObject, WKNavigationDelegate, 
         }
     }
 
+    /// Start the video again in a fresh player (what closing it and tapping it again did; reloading
+    /// the same page didn't always get it going). Up to twice.
     private func reloadWithAds() {
         reloaded = true
-        webView.configuration.userContentController.addUserScript(
-            WKUserScript(source: "window.__streamhubNoPrune = true;", injectionTime: .atDocumentStart, forMainFrameOnly: false))
-        show("YouTube held the video: reloading it")
-        load()
-        webView.evaluateJavaScript("window.__streamhubSegments = \(segmentsJSON);", completionHandler: nil)
+        YouTubePlayerHost.shared.restart(video, attempt: attempt + 1)
     }
 
     /// Ask SponsorBlock again for this video's segments (not from what was kept); new ones are
@@ -292,8 +355,12 @@ final class YouTubeWebPlayer: NSObject, ObservableObject, WKNavigationDelegate, 
 
     /// YouTube's mobile page for the video, shown as just its player. (YouTube's embedded
     /// player refuses apps: errors 152 and 153.)
-    private func load() {
-        webView.load(URLRequest(url: URL(string: "https://m.youtube.com/watch?v=\(video.id)")!))
+    private var startAt = 0.0
+
+    private func load(at seconds: Double? = nil) {
+        if let seconds { startAt = seconds }
+        let start = startAt >= 1 ? "&t=\(Int(startAt))s" : ""
+        webView.load(URLRequest(url: URL(string: "https://m.youtube.com/watch?v=\(video.id)\(start)")!))
     }
 
     func stop() {
@@ -575,14 +642,25 @@ final class YouTubeWebPlayer: NSObject, ObservableObject, WKNavigationDelegate, 
           window.__streamhubSkip = (id) => {
             const s = window.__streamhubSegments.find((x) => x.id === id);
             const v = document.querySelector("video");
-            if (s && v) { window.__streamhubSkipped[s.id] = true; v.currentTime = s.end; }
+            if (s && v) { window.__streamhubSkipped[s.id] = true; v.currentTime = s.end; window.__streamhubSeek = { to: s.end, at: Date.now(), tries: 0 }; }
           };
+          // a jump that doesn't take (the video sits black and silent, often right at the start):
+          // jump a little further and play, up to 3 times
+          const seek = window.__streamhubSeek;
+          if (seek) {
+            if (video.currentTime > seek.to + 0.5 && video.readyState >= 3) window.__streamhubSeek = null;
+            else if (Date.now() - seek.at > 2500) {
+              if (++seek.tries > 3) window.__streamhubSeek = null;
+              else { seek.at = Date.now(); video.currentTime = seek.to + 0.5 * seek.tries; video.play().catch(() => {}); }
+            }
+          }
           for (const s of window.__streamhubSegments) {
             const inside = video.currentTime >= s.start && video.currentTime < s.end - 0.5;
             if (!s.ask) {
               if (inside && !window.__streamhubSkipped[s.id]) {
                 window.__streamhubSkipped[s.id] = true;
                 video.currentTime = s.end;
+                window.__streamhubSeek = { to: s.end, at: Date.now(), tries: 0 };
                 post({ kind: "skip", name: s.name });
               }
             } else if (inside && !window.__streamhubOffered[s.id]) {
@@ -616,22 +694,28 @@ final class YouTubeWebPlayer: NSObject, ObservableObject, WKNavigationDelegate, 
             node = parent;
           }
           for (const [k, v] of Object.entries({ position: "fixed", top: "0", left: "0", width: "100vw", height: "100vh",
-                                                "max-height": "none", margin: "0", padding: "0", "z-index": "2147483000", background: "#000" })) {
+                                                "max-height": "none", bottom: "auto", right: "auto", transform: "none", margin: "0", padding: "0", "z-index": "2147483000", background: "#000" })) {
             holder.style.setProperty(k, v, "important");
           }
+          // nothing above the player may shift it (a transform would also move what's "fixed")
+          for (let up = holder.parentElement; up && up !== document.documentElement; up = up.parentElement) {
+            up.style.setProperty("transform", "none", "important");
+          }
+          // the player and the picture itself pinned to the whole view: YouTube's page places the
+          // picture lower in its player (room for its top bar), which pushed it under StreamHub's bar
           for (const el of holder.querySelectorAll("#player, .html5-video-player, .html5-video-container, video")) {
-            el.style.setProperty("width", "100%", "important");
-            el.style.setProperty("height", "100%", "important");
-            el.style.setProperty("max-height", "none", "important");
+            for (const [k, v] of Object.entries({ position: "fixed", top: "0", left: "0", right: "auto", bottom: "auto",
+                                                  width: "100vw", height: "100vh", "max-height": "none", margin: "0",
+                                                  padding: "0", transform: "none" })) {
+              el.style.setProperty(k, v, "important");
+            }
           }
           const video = holder.querySelector("video");
-          if (video) {
-            video.style.setProperty("object-fit", "contain", "important");
-            video.style.setProperty("left", "0", "important");
-            video.style.setProperty("top", "0", "important");
-          }
+          if (video) video.style.setProperty("object-fit", "contain", "important");
           document.documentElement.style.setProperty("background", "#000", "important");
           document.body && document.body.style.setProperty("overflow", "hidden", "important");
+          // YouTube's page scrolls down a little under its top bar: back to the top
+          if (window.scrollY || window.scrollX) window.scrollTo(0, 0);
         };
         const tick = setInterval(() => {
           isolate();
@@ -687,6 +771,15 @@ final class YouTubePlayerHost: ObservableObject {
         let player = YouTubeWebPlayer(video: video)
         self.player = player
         self.video = video
+        Task { await player.start() }
+    }
+
+    /// The same video in a fresh player (YouTube held it on a black screen).
+    func restart(_ video: YTVideo, attempt: Int) {
+        guard self.video?.id == video.id else { return }
+        player?.stop()
+        let player = YouTubeWebPlayer(video: video, attempt: attempt)
+        self.player = player
         Task { await player.start() }
     }
 
@@ -1099,5 +1192,62 @@ struct SponsorBlockButton: View {
         .buttonStyle(.plain)
         .disabled(player.sponsorChecking || player.sponsorStatus.isEmpty)
         .accessibilityLabel("\(player.sponsorStatus). Check SponsorBlock again")
+    }
+}
+
+/// SponsorBlock looked up ahead: videos as they show in a list (Settings → YouTube → "Look up
+/// SponsorBlock for videos on screen"), 2 at a time, newest first, so a video's segments are already
+/// there when it's opened. Waits a few seconds while a video is opened, so its own lookup goes first.
+actor SponsorAhead {
+    static let shared = SponsorAhead()
+    static let key = "streamhub.sbAhead"
+
+    private var queue: [String] = []
+    private var running: [String: Task<[SponsorBlock.Segment]?, Never>] = [:]
+    private var pausedUntil = Date.distantPast
+
+    /// A video came on screen.
+    nonisolated func ahead(_ id: String) {
+        guard UserDefaults.standard.object(forKey: Self.key) as? Bool ?? true else { return }
+        let actions = SponsorBlock.actions
+        guard SponsorBlock.categories.contains(where: { (actions[$0.id] ?? .off) != .off }) else { return }
+        Task { await add(id) }
+    }
+
+    /// A lookup for this video on its way.
+    func pending(_ id: String) -> Task<[SponsorBlock.Segment]?, Never>? { running[id] }
+
+    /// A video is being opened.
+    func pause() {
+        pausedUntil = Date().addingTimeInterval(5)
+        Task {
+            try? await Task.sleep(nanoseconds: 5_100_000_000)
+            pump()
+        }
+    }
+
+    private func add(_ id: String) {
+        guard running[id] == nil, !queue.contains(id), !SponsorBlock.has(id) else { return }
+        queue.insert(id, at: 0)
+        if queue.count > 40 { queue.removeLast(queue.count - 40) }
+        pump()
+    }
+
+    private func pump() {
+        guard Date() >= pausedUntil else { return }
+        while running.count < 2, !queue.isEmpty {
+            let id = queue.removeFirst()
+            if SponsorBlock.has(id) { continue }
+            running[id] = Task.detached { await SponsorBlock.fetch(id) }
+            Task {
+                _ = await running[id]?.value
+                finished(id)
+            }
+        }
+    }
+
+    private func finished(_ id: String) {
+        running[id] = nil
+        pump()
     }
 }

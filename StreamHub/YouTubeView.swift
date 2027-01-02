@@ -778,6 +778,12 @@ private struct YouTubeVideoRow: View {
     }
 
     private var card: some View {
+        cardBody.onAppear {
+            if !video.live { SponsorAhead.shared.ahead(video.id) }
+        }
+    }
+
+    private var cardBody: some View {
         VStack(alignment: .leading, spacing: 8) {
             Button { play(video) } label: {
                 // full width, edge to edge, 16:9, as in YouTube's app; the length on the picture
