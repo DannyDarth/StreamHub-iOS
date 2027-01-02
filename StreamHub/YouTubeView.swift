@@ -528,7 +528,9 @@ private struct YouTubeFeedList: View {
     private var filtered: Bool { kind == .home || kind == .subscriptions }
 
     private var shown: [YTVideo] {
-        let list = filtered ? filters.quick(videos) : videos
+        var list = filtered ? filters.quick(videos) : videos
+        // Home doesn't recommend videos you've finished (Settings → YouTube)
+        if kind == .home { list = FinishedVideos.unfinished(list, playing: YouTubePlayerHost.shared.video?.id) }
         guard let filter else { return list }
         return list.filter { $0.channel == filter }
     }

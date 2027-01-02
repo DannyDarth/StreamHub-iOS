@@ -19,6 +19,7 @@ struct SettingsView: View {
     @AppStorage(UpdateChecker.testsKey) private var testBuilds = false
     @AppStorage(YouTubeWebPlayer.unstickKey) private var ytUnstick = true
     @AppStorage(SponsorAhead.key) private var sbAhead = true
+    @AppStorage(FinishedVideos.hideKey) private var hideFinished = true
     @AppStorage(UpdateChecker.whatsNewKey) private var showWhatsNew = true
     @ObservedObject private var updates = UpdateChecker.shared
     @AppStorage("streamhub.ytComments") private var showYouTubeComments = true
@@ -116,10 +117,11 @@ struct SettingsView: View {
                 Toggle("Show comments", isOn: $showYouTubeComments)
                 Toggle("Reload videos YouTube holds back", isOn: $ytUnstick)
                 Toggle("Look up SponsorBlock for videos on screen", isOn: $sbAhead)
+                Toggle("Hide videos you've finished from Home", isOn: $hideFinished)
             } header: {
                 Text("YouTube")
             } footer: {
-                Text("A video's comments show under the bigger player (the speech-bubble button under a playing video opens it).\n\nReload: YouTube sometimes keeps a video on a black screen. If a video hasn't started after 5 seconds, StreamHub starts it again in a fresh player (up to twice).\n\nLook up SponsorBlock: as videos show in a list, StreamHub looks up their SponsorBlock segments (a couple at a time), so they're ready when you open one.")
+                Text("A video's comments show under the bigger player (the speech-bubble button under a playing video opens it).\n\nReload: YouTube sometimes keeps a video on a black screen. If a video hasn't started after 5 seconds, StreamHub starts it again in a fresh player (up to twice).\n\nLook up SponsorBlock: as videos show in a list, StreamHub looks up their SponsorBlock segments (a couple at a time), so they're ready when you open one.\n\nFinished videos: once you've watched 90% of a video (or dragged to the end), here or signed in on YouTube anywhere, Home stops recommending it. YouTube isn't told you're not interested, so your recommendations stay as they are.")
             }
             Section {
                 Toggle("Hide AI-labelled videos", isOn: $hideAI)

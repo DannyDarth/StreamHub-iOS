@@ -17,6 +17,8 @@ struct YTVideo: Codable, Identifiable, Hashable {
     /// YouTube's "Not interested" and "Don't recommend channel" tokens (recommendations only).
     var notInterested: String? = nil
     var dontRecommend: String? = nil
+    /// How far you've got on YouTube (any device), in percent (its red bar on the thumbnail).
+    var resume: Int? = nil
 
     var thumbnail: URL? { URL(string: "https://i.ytimg.com/vi/\(id)/hqdefault.jpg") }
 }
@@ -374,6 +376,7 @@ final class YouTubeAPI: NSObject, WKNavigationDelegate {
             duration: text(v.lengthText) || "", published: text(v.publishedTimeText),
             views: text(v.shortViewCountText) || text(v.viewCountText) || (text(v.videoInfo).split(/\s*[•·]\s*/)[0] || ""),
             avatar: firstThumb(v.channelThumbnailSupportedRenderers || v.channelThumbnail || null),
+            resume: Number((badges.match(/"percentDurationWatched":(\d+)/) || [])[1] || 0),
             ...feedbackOf(v),
           });
         }
@@ -392,6 +395,7 @@ final class YouTubeAPI: NSObject, WKNavigationDelegate {
             published: (rows[1] || []).find((t) => /ago|Streamed|Scheduled|Premieres/i.test(t)) || "",
             views: (rows[1] || []).find((t) => /view|watching/i.test(t)) || "",
             avatar: firstThumb(meta.image || null),
+            resume: Number((flat.match(/"startPercent":(\d+)/) || [])[1] || 0),
             ...feedbackOf(l),
           });
         }
@@ -739,4 +743,34 @@ final class YouTubeAPI: NSObject, WKNavigationDelegate {
         .map((v) => ({ ...v, channel: v.channel || meta.title || "", channelId: v.channelId || channelId })),
     } };
     """#
+}
+
+/// YouTube videos you've (nearly) finished: Home doesn't recommend them again (Settings → YouTube →
+/// "Hide videos you've finished from Home"). Finished: YouTube's progress bar shows 90% or more
+/// (any device), or you got to 90% (or dragged to the end) in StreamHub (kept for 90 days). Only
+/// hidden in StreamHub: YouTube isn't told anything.
+enum FinishedVideos {
+    static let hideKey = "streamhub.yt.hideFinished"
+    private static let key = "streamhub.yt.finished"
+    private static let lock = NSLock()
+
+    static func mark(_ id: String) {
+        lock.lock()
+        defer { lock.unlock() }
+        let now = Date().timeIntervalSince1970
+        var all = (UserDefaults.standard.dictionary(forKey: key) as? [String: Double]) ?? [:]
+        all = all.filter { now - $0.value < 90 * 86400 }
+        if all.count > 3000 {
+            all = Dictionary(uniqueKeysWithValues: all.sorted { $0.value > $1.value }.prefix(3000).map { ($0.key, $0.value) })
+        }
+        all[id] = now
+        UserDefaults.standard.set(all, forKey: key)
+    }
+
+    /// The videos not finished (the one playing always stays).
+    static func unfinished(_ videos: [YTVideo], playing: String?) -> [YTVideo] {
+        guard UserDefaults.standard.object(forKey: hideKey) as? Bool ?? true else { return videos }
+        let marks = (UserDefaults.standard.dictionary(forKey: key) as? [String: Double]) ?? [:]
+        return videos.filter { $0.id == playing || $0.live || (($0.resume ?? 0) < 90 && marks[$0.id] == nil) }
+    }
 }
