@@ -22,6 +22,9 @@ enum NewsFilter {
   "military", "pentagon", "troops", "air ?strikes?", "missiles?", "invasion", "ceasefire",
   "sanctions", "ukraine", "gaza", "nato", "u\\.s\\. (strikes?|government|officials?)",
   "officials", "authorities", "police say", "sheriff", "suspect", "arrested", "shooting",
+        "strikes? (on|against|in)", "iran(ian)?", "israel(i)?", "hamas", "hezbollah", "netanyahu",
+        "supreme leader", "putin", "kremlin", "zelensky(y)?", "prime minister", "parliament",
+        "state department", "secretary of state", "killed in", "death toll",
     ]
 
     private static let channels = [
@@ -32,6 +35,8 @@ enum NewsFilter {
         "new york times", "guardian", "c-span", "politico", "vox", "the economist",
         "(fox|nbc|abc|cbs|cw)[ -]?\\d+", "[kw][a-z]{2,3}[ -]?(tv|\\d+)",
   "action news", "eyewitness",
+        // network stations by city ("NBCLA", "CBS Philadelphia", "ABC7 Chicago")
+        "(nbc|abc|cbs|cw)[a-z]{0,4}",
     ]
 
     private static let topicPattern = try? NSRegularExpression(

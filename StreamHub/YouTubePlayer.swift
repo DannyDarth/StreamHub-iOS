@@ -376,6 +376,8 @@ final class YouTubeWebPlayer: NSObject, ObservableObject, WKNavigationDelegate, 
         switch kind {
         case "ad":
             adHidden = (body["on"] as? Bool) ?? false
+        case "finished":
+            if !shorts { FinishedVideos.mark(video.id) }
         case "skip":
             show("Skipped \(body["name"] as? String ?? "segment")")
         case "offer":
@@ -623,6 +625,12 @@ final class YouTubeWebPlayer: NSObject, ObservableObject, WKNavigationDelegate, 
         const player = document.querySelector(".html5-video-player");
         const video = document.querySelector("video");
         const ad = !!(player && (player.classList.contains("ad-showing") || player.classList.contains("ad-interrupting")));
+        // nearly finished (90%, or dragged to the end): Home stops recommending it
+        if (!ad && video && !window.__streamhubFinished && isFinite(video.duration) && video.duration >= 30
+            && video.currentTime >= video.duration * 0.9) {
+          window.__streamhubFinished = true;
+          post({ kind: "finished" });
+        }
         if (ad && video) {
           if (!inAd) { inAd = true; wasMuted = video.muted; post({ kind: "ad", on: true }); }
           video.muted = true;

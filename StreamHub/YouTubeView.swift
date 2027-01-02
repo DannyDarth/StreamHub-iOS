@@ -528,7 +528,9 @@ private struct YouTubeFeedList: View {
     private var filtered: Bool { kind == .home || kind == .subscriptions }
 
     private var shown: [YTVideo] {
-        let list = filtered ? filters.quick(videos) : videos
+        var list = filtered ? filters.quick(videos) : videos
+        // Home doesn't recommend videos you've finished (Settings → YouTube)
+        if kind == .home { list = FinishedVideos.unfinished(list, playing: YouTubePlayerHost.shared.video?.id) }
         guard let filter else { return list }
         return list.filter { $0.channel == filter }
     }
@@ -600,9 +602,14 @@ private struct YouTubeFeedList: View {
             // (labels already known take effect at once)
             if filtered {
                 let ids = fresh.map(\.id)
+                let batch = fresh
                 Task {
                     let ai = await YouTubeFilter.shared.aiLabelled(ids)
                     if !ai.isEmpty { videos.removeAll { ai.contains($0.id) } }
+                    // YouTube's category: News & Politics go too (Settings → YouTube)
+                    let news = await YouTubeFilter.shared.newsCategory(batch)
+                    let playing = YouTubePlayerHost.shared.video?.id
+                    if !news.isEmpty { videos.removeAll { news.contains($0.id) && $0.id != playing } }
                 }
             }
             // a whole page hidden by the filters: get the next one

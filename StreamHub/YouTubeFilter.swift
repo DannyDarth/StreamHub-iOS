@@ -15,6 +15,11 @@ final class YouTubeFilter: ObservableObject {
     static let wordsKey = "streamhub.yt.hiddenWords"
     private static let channelsKey = "streamhub.yt.hiddenChannels"
     private static let labelsKey = "streamhub.yt.aiLabels"
+    /// Settings → YouTube → "Hide News & Politics videos" (YouTube's own category).
+    static let newsCategoryKey = "streamhub.yt.hideNewsCategory"
+    private static let categoriesKey = "streamhub.yt.categories"
+    private static let newsChannelsKey = "streamhub.yt.newsChannels"
+    private static let news = "News & Politics"
 
     struct HiddenChannel: Codable, Hashable, Identifiable {
         let id: String
@@ -26,9 +31,19 @@ final class YouTubeFilter: ObservableObject {
     @Published private(set) var version = 0
     private var labels: [String: Bool] = [:]
     private var labelOrder: [String] = []
+    private var categories: [String: String] = [:]
+    private var categoryOrder: [String] = []
+    private var newsChannels = Set<String>()
 
     private init() {
-        UserDefaults.standard.register(defaults: [Self.hideAIKey: true])
+        UserDefaults.standard.register(defaults: [Self.hideAIKey: true, Self.newsCategoryKey: true])
+        if let saved = UserDefaults.standard.array(forKey: Self.categoriesKey) as? [[String]] {
+            for pair in saved where pair.count == 2 {
+                categories[pair[0]] = pair[1]
+                categoryOrder.append(pair[0])
+            }
+        }
+        newsChannels = Set(UserDefaults.standard.stringArray(forKey: Self.newsChannelsKey) ?? [])
         if let data = UserDefaults.standard.data(forKey: Self.channelsKey),
            let saved = try? JSONDecoder().decode([HiddenChannel].self, from: data) {
             hiddenChannels = saved
@@ -92,6 +107,8 @@ final class YouTubeFilter: ObservableObject {
             if ws.contains(where: { title.contains($0) }) { return false }
             // news, weather and politics (Settings → YouTube); not on a channel's own page
             if channels, NewsFilter.on, NewsFilter.isNews(title: video.title, channel: video.channel) { return false }
+            // YouTube's category, where already known (Settings → YouTube)
+            if channels, hideNewsCategory, isNewsCategory(video) { return false }
             return true
         }
     }
@@ -115,9 +132,47 @@ final class YouTubeFilter: ObservableObject {
         return Set(ids.filter { labels[$0] == true })
     }
 
+    var hideNewsCategory: Bool { UserDefaults.standard.bool(forKey: Self.newsCategoryKey) }
+
+    private func isNewsCategory(_ video: YTVideo) -> Bool {
+        categories[video.id] == Self.news || (video.channelId.map { newsChannels.contains($0) } ?? false)
+    }
+
+    /// Which of these videos are News & Politics by YouTube's category, or from a channel that
+    /// posts them (each video looked up once; a news channel is remembered).
+    func newsCategory(_ videos: [YTVideo]) async -> Set<String> {
+        guard hideNewsCategory else { return [] }
+        var seen = Set<String>()
+        let unknown = videos.filter { !$0.live && categories[$0.id] == nil && !isNewsCategory($0) && seen.insert($0.id).inserted }.map(\.id)
+        var start = 0
+        while start < unknown.count {
+            let batch = Array(unknown[start..<min(start + 20, unknown.count)])
+            start += 20
+            let result = (try? await YouTubeAPI.shared.categories(batch)) ?? [:]
+            for (id, found) in result {
+                if categories[id] == nil { categoryOrder.append(id) }
+                categories[id] = found.c
+                if found.c == Self.news, !found.ch.isEmpty { newsChannels.insert(found.ch) }
+            }
+        }
+        if !unknown.isEmpty { saveCategories() }
+        return Set(videos.filter(isNewsCategory).map(\.id))
+    }
+
+    private func saveCategories() {
+        categoryOrder = Array(categoryOrder.suffix(6000))
+        let pairs: [[String]] = categoryOrder.compactMap { id in categories[id].map { [id, $0] } }
+        UserDefaults.standard.set(pairs, forKey: Self.categoriesKey)
+        UserDefaults.standard.set(Array(newsChannels), forKey: Self.newsChannelsKey)
+    }
+
     /// All the filters.
     func clean(_ videos: [YTVideo], channels: Bool = true) async -> [YTVideo] {
-        let kept = quick(videos, channels: channels)
+        var kept = quick(videos, channels: channels)
+        if channels, !kept.isEmpty {
+            let newsIds = await newsCategory(kept)
+            kept.removeAll { newsIds.contains($0.id) }
+        }
         guard hideAI, !kept.isEmpty else { return kept }
         let ai = await aiLabelled(kept.map(\.id))
         return kept.filter { !ai.contains($0.id) }

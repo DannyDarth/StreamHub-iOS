@@ -27,5 +27,6 @@ enum YouTubeFeedCache {
         let videos = await YouTubeFilter.shared.quick(feed.videos)
         save("home", videos)
         _ = await YouTubeFilter.shared.aiLabelled(videos.map(\.id))
+        _ = await YouTubeFilter.shared.newsCategory(videos)
     }
 }
