@@ -20,6 +20,7 @@ struct SettingsView: View {
     @AppStorage(YouTubeWebPlayer.unstickKey) private var ytUnstick = true
     @AppStorage(SponsorAhead.key) private var sbAhead = true
     @AppStorage(FinishedVideos.hideKey) private var hideFinished = true
+    @AppStorage(YouTubeFilter.newsCategoryKey) private var hideNewsCategory = true
     @AppStorage(UpdateChecker.whatsNewKey) private var showWhatsNew = true
     @ObservedObject private var updates = UpdateChecker.shared
     @AppStorage("streamhub.ytComments") private var showYouTubeComments = true
@@ -128,6 +129,8 @@ struct SettingsView: View {
                 Toggle("Hide news, weather and politics", isOn: $hideNews)
                     .onChange(of: hideNews) { _ in filters.changed() }
                     .onChange(of: hideAI) { _ in filters.changed() }
+                Toggle("Hide News & Politics videos (YouTube's category)", isOn: $hideNewsCategory)
+                    .onChange(of: hideNewsCategory) { _ in filters.changed() }
                 TextField("Hide titles with: ai generated, sora", text: $hiddenWords)
                     .textInputAutocapitalization(.never)
                     .autocorrectionDisabled()
@@ -148,7 +151,7 @@ struct SettingsView: View {
             } header: {
                 Text("YouTube filters")
             } footer: {
-                Text("On Home, Shorts, Subscriptions, search and channel pages (not History or Watch later). Videos YouTube labels \"Made with AI\" are hidden; YouTube only labels what creators disclose or it detects, so some AI videos still get through: hide their channel or add title words (separated by commas).")
+                Text("On Home, Shorts, Subscriptions, search and channel pages (not History or Watch later). Videos YouTube labels \"Made with AI\" are hidden; YouTube only labels what creators disclose or it detects, so some AI videos still get through: hide their channel or add title words (separated by commas).\n\nNews & Politics: each video's own YouTube category is looked up once, and videos filed under News & Politics are hidden, with the rest of that channel's videos from then on. Catches news channels the words miss; a channel that files commentary or podcasts there is hidden too.")
             }
             Section {
                 ForEach(SponsorBlock.categories) { category in

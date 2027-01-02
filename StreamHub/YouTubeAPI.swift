@@ -195,6 +195,13 @@ final class YouTubeAPI: NSObject, WKNavigationDelegate {
         try await run(Self.aiCheckBody, ["ids": ids], as: [String: Bool].self)
     }
 
+    struct Category: Decodable { let c: String; let ch: String }
+
+    /// These videos' YouTube categories and channels (`[id: Category]`; missing: couldn't tell).
+    func categories(_ ids: [String]) async throws -> [String: Category] {
+        try await run(Self.categoryBody, ["ids": ids], as: [String: Category].self)
+    }
+
     /// Shorts, a batch at a time (YouTube's own Shorts sequence; only real Shorts, no ads).
     func shorts(next: String? = nil) async throws -> YTFeed {
         try await run(Self.shortsBody, ["token": next.map { $0 as Any } ?? NSNull()], as: YTFeed.self)
@@ -692,6 +699,26 @@ final class YouTubeAPI: NSObject, WKNavigationDelegate {
       }
     };
     await Promise.all([worker(), worker(), worker(), worker(), worker(), worker()]);
+    return { status: 200, items: out };
+    """#
+
+    private static let categoryBody = #"""
+    const out = {};
+    const list = (Array.isArray(ids) ? ids : []).filter((id) => typeof id === "string" && /^[A-Za-z0-9_-]{11}$/.test(id)).slice(0, 40);
+    let i = 0;
+    const worker = async () => {
+      while (i < list.length) {
+        const id = list[i++];
+        try {
+          const r = await api("player", { videoId: id }, false);
+          if (r.status === 200 && r.data) {
+            const m = (r.data.microformat && r.data.microformat.playerMicroformatRenderer) || {};
+            out[id] = { c: String(m.category || ""), ch: String(m.externalChannelId || (r.data.videoDetails && r.data.videoDetails.channelId) || "") };
+          }
+        } catch (e) {}
+      }
+    };
+    await Promise.all([worker(), worker(), worker(), worker()]);
     return { status: 200, items: out };
     """#
 

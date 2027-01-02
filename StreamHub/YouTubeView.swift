@@ -602,9 +602,14 @@ private struct YouTubeFeedList: View {
             // (labels already known take effect at once)
             if filtered {
                 let ids = fresh.map(\.id)
+                let batch = fresh
                 Task {
                     let ai = await YouTubeFilter.shared.aiLabelled(ids)
                     if !ai.isEmpty { videos.removeAll { ai.contains($0.id) } }
+                    // YouTube's category: News & Politics go too (Settings → YouTube)
+                    let news = await YouTubeFilter.shared.newsCategory(batch)
+                    let playing = YouTubePlayerHost.shared.video?.id
+                    if !news.isEmpty { videos.removeAll { news.contains($0.id) && $0.id != playing } }
                 }
             }
             // a whole page hidden by the filters: get the next one
