@@ -242,7 +242,17 @@ final class YouTubeWebPlayer: NSObject, ObservableObject, WKNavigationDelegate, 
         if let rules = await Self.blockList() {
             webView.configuration.userContentController.add(rules)
         }
-        load()
+        // segments already kept (looked up ahead): a skip right at the start becomes the video's
+        // start time, as a jump before anything has loaded can leave the video black and silent
+        var startAt = 0.0
+        if !live, SponsorBlock.has(id), let kept = await segmentsTask.value {
+            for s in kept.sorted(by: { $0.segment[0] < $1.segment[0] })
+            where actions[s.category] == .skip && s.segment[0] <= startAt + 1 {
+                startAt = max(startAt, s.segment[1])
+            }
+            if startAt > 0 { show("Skipped \(SponsorBlock.names[kept.first?.category ?? ""] ?? "segment")") }
+        }
+        load(at: startAt)
         watchForHold()
         let found = await segmentsTask.value
         sendSegments(found ?? [], actions: actions)
@@ -271,8 +281,13 @@ final class YouTubeWebPlayer: NSObject, ObservableObject, WKNavigationDelegate, 
                   const v = document.querySelector("video");
                   const p = document.querySelector(".html5-video-player");
                   const ad = !!(p && (p.classList.contains("ad-showing") || p.classList.contains("ad-interrupting")));
-                  if (ad || (v && v.currentTime > 0.3)) return "playing";
-                  return document.readyState === "complete" ? "waiting" : "loading";
+                  if (ad) return "playing";
+                  if (document.readyState !== "complete") return "loading";
+                  // playing: the picture is there and the time moves (a stalled video can show a time)
+                  const t = v ? v.currentTime : -1;
+                  const moving = v && v.readyState >= 3 && !v.paused && t > (window.__streamhubLastT ?? -1) + 0.2;
+                  window.__streamhubLastT = t;
+                  return moving ? "playing" : "waiting";
                 })()
                 """
                 let state = (try? await self.webView.evaluateJavaScript(script)) as? String
@@ -330,8 +345,12 @@ final class YouTubeWebPlayer: NSObject, ObservableObject, WKNavigationDelegate, 
 
     /// YouTube's mobile page for the video, shown as just its player. (YouTube's embedded
     /// player refuses apps: errors 152 and 153.)
-    private func load() {
-        webView.load(URLRequest(url: URL(string: "https://m.youtube.com/watch?v=\(video.id)")!))
+    private var startAt = 0.0
+
+    private func load(at seconds: Double? = nil) {
+        if let seconds { startAt = seconds }
+        let start = startAt >= 1 ? "&t=\(Int(startAt))s" : ""
+        webView.load(URLRequest(url: URL(string: "https://m.youtube.com/watch?v=\(video.id)\(start)")!))
     }
 
     func stop() {
@@ -613,14 +632,25 @@ final class YouTubeWebPlayer: NSObject, ObservableObject, WKNavigationDelegate, 
           window.__streamhubSkip = (id) => {
             const s = window.__streamhubSegments.find((x) => x.id === id);
             const v = document.querySelector("video");
-            if (s && v) { window.__streamhubSkipped[s.id] = true; v.currentTime = s.end; }
+            if (s && v) { window.__streamhubSkipped[s.id] = true; v.currentTime = s.end; window.__streamhubSeek = { to: s.end, at: Date.now(), tries: 0 }; }
           };
+          // a jump that doesn't take (the video sits black and silent, often right at the start):
+          // jump a little further and play, up to 3 times
+          const seek = window.__streamhubSeek;
+          if (seek) {
+            if (video.currentTime > seek.to + 0.5 && video.readyState >= 3) window.__streamhubSeek = null;
+            else if (Date.now() - seek.at > 2500) {
+              if (++seek.tries > 3) window.__streamhubSeek = null;
+              else { seek.at = Date.now(); video.currentTime = seek.to + 0.5 * seek.tries; video.play().catch(() => {}); }
+            }
+          }
           for (const s of window.__streamhubSegments) {
             const inside = video.currentTime >= s.start && video.currentTime < s.end - 0.5;
             if (!s.ask) {
               if (inside && !window.__streamhubSkipped[s.id]) {
                 window.__streamhubSkipped[s.id] = true;
                 video.currentTime = s.end;
+                window.__streamhubSeek = { to: s.end, at: Date.now(), tries: 0 };
                 post({ kind: "skip", name: s.name });
               }
             } else if (inside && !window.__streamhubOffered[s.id]) {
