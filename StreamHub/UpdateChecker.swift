@@ -313,7 +313,6 @@ struct UpdateBanner: View {
     @Environment(\.openURL) private var openURL
     @State private var copied = false
     @State private var showNotes = false
-    @State private var noSignulous = false
 
     @State private var showInstalled = false
 
@@ -351,8 +350,7 @@ struct UpdateBanner: View {
                 VStack(alignment: .leading, spacing: 2) {
                     Text("StreamHub iOS \(release.version) is available")
                         .font(.subheadline.weight(.semibold))
-                    Text(copied && noSignulous ? "Link copied. Signulous can't be opened from here: open it and paste."
-                         : copied ? "IPA link copied: paste it into your signing service."
+                    Text(copied ? "IPA link copied: paste it into your signing service."
                          : release.notes.isEmpty ? "Install the new IPA with your signing service." : "Tap to see what's new.")
                         .font(.caption)
                         .foregroundStyle(.secondary)
@@ -372,16 +370,6 @@ struct UpdateBanner: View {
                         Label("Open the release page", systemImage: "safari")
                     }
                     if let ipa = release.ipa {
-                        // copies the link, then opens Signulous if it can be opened from another app
-                        Button {
-                            UIPasteboard.general.url = ipa
-                            copied = true
-                            if let signulous = URL(string: "signulous://") {
-                                openURL(signulous) { opened in noSignulous = !opened }
-                            }
-                        } label: {
-                            Label("Copy link & open Signulous", systemImage: "arrow.up.forward.app")
-                        }
                         Button {
                             UIPasteboard.general.url = ipa
                             copied = true
