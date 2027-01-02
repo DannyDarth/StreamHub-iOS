@@ -119,7 +119,7 @@ struct SettingsView: View {
             } header: {
                 Text("YouTube")
             } footer: {
-                Text("A video's comments show under the bigger player (the speech-bubble button under a playing video opens it).\n\nReload: YouTube sometimes keeps a video on a black screen for about the length of the ad it meant to show. If a video hasn't started after 5 seconds, StreamHub reloads it once with the ad covered, muted and sped through.\n\nLook up SponsorBlock: as videos show in a list, StreamHub looks up their SponsorBlock segments (a couple at a time), so they're ready when you open one.")
+                Text("A video's comments show under the bigger player (the speech-bubble button under a playing video opens it).\n\nReload: YouTube sometimes keeps a video on a black screen. If a video hasn't started after 5 seconds, StreamHub starts it again in a fresh player (up to twice).\n\nLook up SponsorBlock: as videos show in a list, StreamHub looks up their SponsorBlock segments (a couple at a time), so they're ready when you open one.")
             }
             Section {
                 Toggle("Hide AI-labelled videos", isOn: $hideAI)

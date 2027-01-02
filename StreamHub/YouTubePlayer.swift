@@ -210,9 +210,14 @@ final class YouTubeWebPlayer: NSObject, ObservableObject, WKNavigationDelegate, 
 
     /// `shorts`: a Short in the Shorts tab (loops; held paused and muted until it's on screen;
     /// sound set by StreamHub's button, with YouTube's own unmute button hidden).
-    init(video: YTVideo, shorts: Bool = false) {
+    /// Started again after YouTube held it (0: the first start).
+    let attempt: Int
+
+    init(video: YTVideo, shorts: Bool = false, attempt: Int = 0) {
         self.video = video
         self.shorts = shorts
+        self.attempt = attempt
+        self.reloaded = attempt >= 2
         let configuration = WKWebViewConfiguration()
         configuration.websiteDataStore = .default()
         configuration.allowsInlineMediaPlayback = true
@@ -259,6 +264,7 @@ final class YouTubeWebPlayer: NSObject, ObservableObject, WKNavigationDelegate, 
             if startAt > 0 { show("Skipped \(SponsorBlock.names[kept.first?.category ?? ""] ?? "segment")") }
         }
         load(at: startAt)
+        if attempt > 0 { show("YouTube held the video: starting it again") }
         watchForHold()
         let found = await segmentsTask.value
         sendSegments(found ?? [], actions: actions)
@@ -307,13 +313,11 @@ final class YouTubeWebPlayer: NSObject, ObservableObject, WKNavigationDelegate, 
         }
     }
 
+    /// Start the video again in a fresh player (what closing it and tapping it again did; reloading
+    /// the same page didn't always get it going). Up to twice.
     private func reloadWithAds() {
         reloaded = true
-        webView.configuration.userContentController.addUserScript(
-            WKUserScript(source: "window.__streamhubNoPrune = true;", injectionTime: .atDocumentStart, forMainFrameOnly: false))
-        show("YouTube held the video: reloading it")
-        load()
-        webView.evaluateJavaScript("window.__streamhubSegments = \(segmentsJSON);", completionHandler: nil)
+        YouTubePlayerHost.shared.restart(video, attempt: attempt + 1)
     }
 
     /// Ask SponsorBlock again for this video's segments (not from what was kept); new ones are
@@ -767,6 +771,15 @@ final class YouTubePlayerHost: ObservableObject {
         let player = YouTubeWebPlayer(video: video)
         self.player = player
         self.video = video
+        Task { await player.start() }
+    }
+
+    /// The same video in a fresh player (YouTube held it on a black screen).
+    func restart(_ video: YTVideo, attempt: Int) {
+        guard self.video?.id == video.id else { return }
+        player?.stop()
+        let player = YouTubeWebPlayer(video: video, attempt: attempt)
+        self.player = player
         Task { await player.start() }
     }
 
