@@ -230,6 +230,12 @@ final class YouTubeWebPlayer: NSObject, ObservableObject, WKNavigationDelegate, 
         webView.navigationDelegate = self
         webView.isOpaque = false
         webView.backgroundColor = .black
+        // the player fills the view exactly: no room kept for the screen's edges (it pushed the
+        // picture down, under StreamHub's bar) and no scrolling
+        webView.scrollView.contentInsetAdjustmentBehavior = .never
+        webView.scrollView.contentInset = .zero
+        webView.scrollView.isScrollEnabled = false
+        webView.scrollView.bounces = false
         if #available(iOS 16.4, *) { webView.isInspectable = false }
     }
 
@@ -684,7 +690,7 @@ final class YouTubeWebPlayer: NSObject, ObservableObject, WKNavigationDelegate, 
             node = parent;
           }
           for (const [k, v] of Object.entries({ position: "fixed", top: "0", left: "0", width: "100vw", height: "100vh",
-                                                "max-height": "none", margin: "0", padding: "0", "z-index": "2147483000", background: "#000" })) {
+                                                "max-height": "none", bottom: "auto", right: "auto", transform: "none", margin: "0", padding: "0", "z-index": "2147483000", background: "#000" })) {
             holder.style.setProperty(k, v, "important");
           }
           for (const el of holder.querySelectorAll("#player, .html5-video-player, .html5-video-container, video")) {
@@ -700,6 +706,8 @@ final class YouTubeWebPlayer: NSObject, ObservableObject, WKNavigationDelegate, 
           }
           document.documentElement.style.setProperty("background", "#000", "important");
           document.body && document.body.style.setProperty("overflow", "hidden", "important");
+          // YouTube's page scrolls down a little under its top bar: back to the top
+          if (window.scrollY || window.scrollX) window.scrollTo(0, 0);
         };
         const tick = setInterval(() => {
           isolate();
