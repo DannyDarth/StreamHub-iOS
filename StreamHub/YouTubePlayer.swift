@@ -272,7 +272,7 @@ final class YouTubeWebPlayer: NSObject, ObservableObject, WKNavigationDelegate, 
     }
 
     /// YouTube sometimes holds a video on a black screen for about the length of the ad it meant to
-    /// show (when its ads were taken out). If the video hasn't started 8 seconds after the page is
+    /// show (when its ads were taken out). If the video hasn't started 5 seconds after the page is
     /// ready, it's reloaded once with YouTube's ad left in: the ad then plays covered, muted and
     /// sped through (a second or two), and the video starts.
     private func watchForHold() {
@@ -299,7 +299,7 @@ final class YouTubeWebPlayer: NSObject, ObservableObject, WKNavigationDelegate, 
                 let state = (try? await self.webView.evaluateJavaScript(script)) as? String
                 if state == "playing" { return }
                 if state == "waiting" { readyFor += 1 }
-                if readyFor >= 8 {
+                if readyFor >= 5 {
                     self.reloadWithAds()
                     return
                 }
@@ -693,17 +693,21 @@ final class YouTubeWebPlayer: NSObject, ObservableObject, WKNavigationDelegate, 
                                                 "max-height": "none", bottom: "auto", right: "auto", transform: "none", margin: "0", padding: "0", "z-index": "2147483000", background: "#000" })) {
             holder.style.setProperty(k, v, "important");
           }
+          // nothing above the player may shift it (a transform would also move what's "fixed")
+          for (let up = holder.parentElement; up && up !== document.documentElement; up = up.parentElement) {
+            up.style.setProperty("transform", "none", "important");
+          }
+          // the player and the picture itself pinned to the whole view: YouTube's page places the
+          // picture lower in its player (room for its top bar), which pushed it under StreamHub's bar
           for (const el of holder.querySelectorAll("#player, .html5-video-player, .html5-video-container, video")) {
-            el.style.setProperty("width", "100%", "important");
-            el.style.setProperty("height", "100%", "important");
-            el.style.setProperty("max-height", "none", "important");
+            for (const [k, v] of Object.entries({ position: "fixed", top: "0", left: "0", right: "auto", bottom: "auto",
+                                                  width: "100vw", height: "100vh", "max-height": "none", margin: "0",
+                                                  padding: "0", transform: "none" })) {
+              el.style.setProperty(k, v, "important");
+            }
           }
           const video = holder.querySelector("video");
-          if (video) {
-            video.style.setProperty("object-fit", "contain", "important");
-            video.style.setProperty("left", "0", "important");
-            video.style.setProperty("top", "0", "important");
-          }
+          if (video) video.style.setProperty("object-fit", "contain", "important");
           document.documentElement.style.setProperty("background", "#000", "important");
           document.body && document.body.style.setProperty("overflow", "hidden", "important");
           // YouTube's page scrolls down a little under its top bar: back to the top
